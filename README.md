@@ -17,9 +17,10 @@ Checks run in this order:
 1. **Your lists.** An artist you marked _Always allow_ is never filtered. An artist you blocked always is.
 2. **Artist country and genre.** If any artist on the track is Russian, it's blocked. Two signals are combined:
    - **Country** from [Wikidata](https://www.wikidata.org) (citizenship or country of origin), falling back to [MusicBrainz](https://musicbrainz.org). Both are matched by the artist's exact Spotify ID, never by name, so artists who share a name aren't confused.
-   - **Spotify's own genre tags**, such as *russian pop* or *russian hip hop*. This catches artists with Latin-script names that the open databases don't know.
+   - **Spotify's own genre tags**, such as _russian pop_ or _russian hip hop_. This catches artists with Latin-script names that the open databases don't know.
 
-   A Ukrainian country or a *ukrainian …* genre tag always wins over a Russian signal. Results are cached locally for 180 days.
+   A Ukrainian country or a _ukrainian …_ genre tag always wins over a Russian signal. Results are cached locally for 180 days.
+
 3. **Text.** The title, artist names and album title are checked for Russian:
    - letters only Russian uses: ы, э, ё;
    - common Russian words that differ in Ukrainian, such as что, это, тебя, любовь, сердце.
@@ -64,7 +65,7 @@ Hover over a dimmed track to see why it was flagged.
 - **Home and recommendations aren't hidden.** Blocked tracks still appear there; they just won't play.
 - **Soviet-era artists** are usually listed as Soviet Union rather than Russia, so they're only caught by title, by name, or when you block them yourself.
 - **Russian artists with Latin-script names** are caught only if Spotify tags them with a Russian genre or Wikidata or MusicBrainz knows their country. Otherwise, block them once from the right-click menu.
-- **First lookup may let a second of audio through.** A track by an artist that isn't cached yet can play briefly while the lookup runs. Upcoming tracks in your queue are looked up in advance to avoid this.
+- **First lookup may let a few seconds of audio through.** A track by an artist that isn't cached yet plays until the lookups answer, usually well under a second. Wikidata is sometimes slow, so lookups give up after 4 seconds and the decision is made with whatever is known by then. Upcoming tracks in your queue are looked up in advance, and track lists are dimmed as soon as the first source answers.
 
 ## Privacy
 
@@ -72,7 +73,7 @@ The country lookup sends only Spotify artist IDs to Wikidata and MusicBrainz. No
 
 ## Development
 
-The detection logic is plain JavaScript with no dependencies. Tests use Node's built-in test runner:
+The extension is plain JavaScript with no dependencies. Unit tests cover the detection logic, and integration tests run the whole extension against a mocked Spicetify, Spotify API, Wikidata and MusicBrainz. Both use Node's built-in test runner:
 
 ```bash
 node --test

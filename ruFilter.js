@@ -167,10 +167,12 @@ if (typeof module === "object" && module.exports) {
     const DAY = 24 * 60 * 60 * 1000;
     const FOUND_TTL = 180 * DAY;
     const NOT_FOUND_TTL = 30 * DAY;
-    const PARTIAL_TTL = 60 * 60 * 1000;
     const RETRY_AFTER_MS = 5 * 60 * 1000;
     const LOOKUP_BATCH = 50;
     const MB_INTERVAL_MS = 1100;
+    const FETCH_TIMEOUT_MS = 4000;
+    const LIST_LOOKUP_DELAY_MS = 150;
+    const SKIP_DECISION_DEADLINE_MS = 4500;
     const MAX_SKIPS = 15;
     const SKIP_WINDOW_MS = 20000;
 
@@ -213,34 +215,39 @@ if (typeof module === "object" && module.exports) {
       cacheSaveTimer = setTimeout(() => save("countries", countryCache), 1000);
     };
 
-    // Cache entry: { c: country codes (Wikidata/MusicBrainz) | undefined, g: genre codes | undefined, partial?, t }
-    // undefined means that source wasn't looked up yet.
-    const countriesOf = (id) => {
-      const entry = countryCache[id];
-      if (!entry) return undefined;
-      if (settings.useCountry && entry.c === undefined) return undefined;
-      if (settings.useGenres && entry.g === undefined) return undefined;
-      const codes = [
-        ...(settings.useCountry ? entry.c : []),
-        ...(settings.useGenres ? entry.g : []),
-      ];
-      const ttl = entry.partial
-        ? PARTIAL_TTL
-        : codes.length || entry.c?.length || entry.g?.length
-          ? FOUND_TTL
-          : NOT_FOUND_TTL;
-      return Date.now() - entry.t > ttl ? undefined : codes;
+    // Cache entry: { c?: country codes (Wikidata/MusicBrainz), g?: genre codes (Spotify), t }.
+    // A missing field means that source hasn't answered yet.
+    const isFresh = (entry) => {
+      if (!entry) return false;
+      const found = entry.c?.length || entry.g?.length;
+      return Date.now() - entry.t <= (found ? FOUND_TTL : NOT_FOUND_TTL);
     };
-    const ctx = () => ({
+
+    // complete=false: use whatever sources have answered (track lists).
+    // complete=true: wait until every enabled source has answered (skipping).
+    const countriesOf = (id, complete) => {
+      const e = countryCache[id];
+      if (!isFresh(e)) return undefined;
+      const hasC = settings.useCountry && e.c !== undefined;
+      const hasG = settings.useGenres && e.g !== undefined;
+      const missing =
+        (settings.useCountry && !hasC) || (settings.useGenres && !hasG);
+      if (complete ? missing : !hasC && !hasG) return undefined;
+      return [...(hasC ? e.c : []), ...(hasG ? e.g : [])];
+    };
+    const ctx = (complete = false) => ({
       blocked,
       allowed,
-      countriesOf,
+      countriesOf: (id) => countriesOf(id, complete),
       useText: settings.useText,
       useCountry: settings.useCountry || settings.useGenres,
     });
 
     // ---- Lookups: Spotify genres + Wikidata (batched), MusicBrainz fallback for priority artists ----
 
+    // Track being decided for skipping: { track, ids: Set }
+    let current = null;
+    let currentDeadline = null;
     const QID_TO_CODE = { Q159: "RU", Q212: "UA" };
     const inFlight = new Map();
     const failedUntil = new Map();
@@ -250,25 +257,41 @@ if (typeof module === "object" && module.exports) {
     let mbRunning = false;
 
     function setEntry(id, patch) {
-      const old = countryCache[id] || {};
-      countryCache[id] = { c: old.c, g: old.g, ...patch, t: Date.now() };
-      if (!patch.partial) delete countryCache[id].partial;
+      const old = isFresh(countryCache[id]) ? countryCache[id] : {};
+      countryCache[id] = { ...old, ...patch, t: Date.now() };
       saveCacheSoon();
+      refreshListsSoon();
+      if (current?.ids.has(id)) evaluateCurrent(false);
+    }
+
+    function finishJob(id) {
+      const job = inFlight.get(id);
+      inFlight.delete(id);
+      job?.resolve();
+    }
+
+    async function fetchJson(url, headers) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        const res = await fetch(url, { headers, signal: controller.signal });
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(`${new URL(url).host} ${res.status}`);
+        return await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
     async function wikidataBatch(ids) {
       const values = ids.map((id) => `"${id}"`).join(" ");
       const query = `SELECT ?sid ?c WHERE { VALUES ?sid { ${values} } ?item wdt:P1902 ?sid. OPTIONAL { ?item wdt:P27|wdt:P495 ?c } }`;
-      const res = await fetch(
+      const json = await fetchJson(
         `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`,
-        {
-          headers: { Accept: "application/sparql-results+json" },
-        },
+        { Accept: "application/sparql-results+json" },
       );
-      if (!res.ok) throw new Error(`Wikidata ${res.status}`);
-      const json = await res.json();
       const found = new Map();
-      for (const b of json.results.bindings) {
+      for (const b of json?.results?.bindings || []) {
         const sid = b.sid.value;
         if (!found.has(sid)) found.set(sid, []);
         if (b.c) {
@@ -303,12 +326,11 @@ if (typeof module === "object" && module.exports) {
     }
 
     async function musicbrainzLookup(id) {
-      const url = `https://musicbrainz.org/ws/2/url?resource=${encodeURIComponent(`https://open.spotify.com/artist/${id}`)}&inc=artist-rels&fmt=json`;
-      const res = await fetch(url, { headers: { Accept: "application/json" } });
-      if (res.status === 404) return [];
-      if (!res.ok) throw new Error(`MusicBrainz ${res.status}`);
-      const json = await res.json();
-      return (json.relations || [])
+      const json = await fetchJson(
+        `https://musicbrainz.org/ws/2/url?resource=${encodeURIComponent(`https://open.spotify.com/artist/${id}`)}&inc=artist-rels&fmt=json`,
+        { Accept: "application/json" },
+      );
+      return (json?.relations || [])
         .map((r) => r.artist?.country)
         .filter(Boolean);
     }
@@ -317,61 +339,74 @@ if (typeof module === "object" && module.exports) {
       if (mbRunning) return;
       mbRunning = true;
       while (mbQueue.length) {
-        const { id, resolve } = mbQueue.shift();
+        const urgent = mbQueue.findIndex((x) => x.urgent);
+        const { id } = mbQueue.splice(urgent >= 0 ? urgent : 0, 1)[0];
         try {
           setEntry(id, { c: await musicbrainzLookup(id) });
         } catch (e) {
           console.warn("[ru-filter]", e);
-          setEntry(id, { c: [], partial: true });
+          failedUntil.set(id, Date.now() + RETRY_AFTER_MS);
         }
-        resolve();
-        await new Promise((r) => setTimeout(r, MB_INTERVAL_MS));
+        finishJob(id);
+        if (mbQueue.length)
+          await new Promise((r) => setTimeout(r, MB_INTERVAL_MS));
       }
       mbRunning = false;
     }
 
     async function lookupBatch(ids) {
       const jobs = new Map(ids.map((id) => [id, inFlight.get(id)]));
-      const priorityIds = ids.filter((id) => jobs.get(id)?.priority);
-      const [wd, genres] = await Promise.allSettled([
-        settings.useCountry ? wikidataBatch(ids) : Promise.resolve(null),
-        settings.useGenres
-          ? spotifyGenres(ids, priorityIds)
-          : Promise.resolve(null),
-      ]);
-      if (wd.status === "rejected") console.warn("[ru-filter]", wd.reason);
-      if (genres.status === "rejected")
-        console.warn("[ru-filter]", genres.reason);
-      const wdOk = settings.useCountry && wd.status === "fulfilled";
-      const genresOk = settings.useGenres && genres.status === "fulfilled";
+      const cIds = ids.filter((id) => jobs.get(id)?.needC);
+      const gIds = ids.filter((id) => jobs.get(id)?.needG);
+      const okC = new Set();
+      const emptyC = new Set();
+      const okG = new Set();
+
+      const genresDone = gIds.length
+        ? spotifyGenres(
+            gIds,
+            gIds.filter((id) => jobs.get(id)?.priority),
+          )
+            .then((found) => {
+              for (const id of gIds) {
+                if (!found.has(id) && found.size < gIds.length) continue;
+                setEntry(id, { g: genreCodes(found.get(id)) });
+                okG.add(id);
+              }
+            })
+            .catch((e) => console.warn("[ru-filter]", e))
+        : Promise.resolve();
+
+      const countryDone = cIds.length
+        ? wikidataBatch(cIds)
+            .then((found) => {
+              for (const id of cIds) {
+                okC.add(id);
+                const codes = found.get(id) || [];
+                if (codes.length) setEntry(id, { c: codes });
+                else emptyC.add(id);
+              }
+            })
+            .catch((e) => console.warn("[ru-filter]", e))
+        : Promise.resolve();
+
+      await Promise.all([genresDone, countryDone]);
 
       for (const id of ids) {
         const job = jobs.get(id);
-        const done = () => {
-          inFlight.delete(id);
-          job?.resolve();
-        };
-        if (!wdOk && !genresOk) {
-          failedUntil.set(id, Date.now() + RETRY_AFTER_MS);
-          done();
-          continue;
+        const allOk =
+          (!job?.needC || okC.has(id)) && (!job?.needG || okG.has(id));
+        if (!allOk) failedUntil.set(id, Date.now() + RETRY_AFTER_MS);
+        if (emptyC.has(id)) {
+          const genreSaysSomething = countryCache[id]?.g?.length;
+          if (job?.priority && !genreSaysSomething) {
+            mbQueue.push({ id, urgent: !!job.urgent });
+            runMusicBrainz();
+            continue;
+          }
+          setEntry(id, { c: [] });
         }
-        const patch = {};
-        if (settings.useGenres)
-          patch.g = genresOk ? genreCodes(genres.value.get(id)) : [];
-        if (settings.useCountry) patch.c = wdOk ? wd.value.get(id) || [] : [];
-        if ((settings.useCountry && !wdOk) || (settings.useGenres && !genresOk))
-          patch.partial = true;
-
-        const needsMusicBrainz =
-          wdOk && job?.priority && patch.c.length === 0 && !patch.g?.length;
-        setEntry(id, needsMusicBrainz ? { ...patch, c: undefined } : patch);
-        if (needsMusicBrainz) {
-          mbQueue.push({ id, resolve: done });
-          runMusicBrainz();
-        } else {
-          done();
-        }
+        finishJob(id);
       }
     }
 
@@ -386,32 +421,36 @@ if (typeof module === "object" && module.exports) {
       }
     }
 
-    function lookup(ids, priority = false) {
+    function lookup(ids, { priority = false, urgent = false } = {}) {
       if (!settings.useCountry && !settings.useGenres) return Promise.resolve();
       const promises = [];
       const now = Date.now();
-      for (const id of ids) {
-        if (!id || countriesOf(id) !== undefined) continue;
-        if ((failedUntil.get(id) || 0) > now) continue;
+      for (const id of new Set(ids)) {
+        if (!id) continue;
         const existing = inFlight.get(id);
         if (existing) {
-          if (priority) existing.priority = true;
+          existing.priority ||= priority;
+          if (urgent) {
+            existing.urgent = true;
+            const queued = mbQueue.find((x) => x.id === id);
+            if (queued) queued.urgent = true;
+          }
           promises.push(existing.promise);
           continue;
         }
-        const job = { priority };
-        job.promise = new Promise((resolve) => {
-          job.resolve = () => {
-            resolve();
-            refreshListsSoon();
-          };
-        });
+        if ((failedUntil.get(id) || 0) > now) continue;
+        const e = isFresh(countryCache[id]) ? countryCache[id] : null;
+        const needC = settings.useCountry && e?.c === undefined;
+        const needG = settings.useGenres && e?.g === undefined;
+        if (!needC && !needG) continue;
+        const job = { priority, urgent, needC, needG };
+        job.promise = new Promise((resolve) => (job.resolve = resolve));
         inFlight.set(id, job);
         queue.add(id);
         promises.push(job.promise);
       }
       if (queue.size && !flushTimer)
-        flushTimer = setTimeout(flush, priority ? 50 : 400);
+        flushTimer = setTimeout(flush, priority ? 0 : LIST_LOOKUP_DELAY_MS);
       return Promise.all(promises);
     }
     // ---- Playback: skip blocked tracks ----
@@ -466,24 +505,38 @@ if (typeof module === "object" && module.exports) {
       }
     }
 
-    async function checkCurrent() {
-      if (!settings.enabled) return;
-      const item = Spicetify.Player.data?.item;
-      const track = trackFromItem(item);
-      if (!track || !isMusic(track.uri)) return;
-      let result = evaluateTrack(track, ctx());
-      if (result.verdict === "pending") {
-        await Promise.race([
-          lookup(
-            track.artists.map((a) => a.id),
-            true,
-          ),
-          new Promise((r) => setTimeout(r, 5000)),
-        ]);
-        if (Spicetify.Player.data?.item?.uri !== track.uri) return;
-        result = evaluateTrack(track, ctx());
+    // The playing track is re-evaluated whenever a lookup for one of its artists lands.
+    // It's skipped once every enabled source has answered, or after a deadline with whatever is known.
+
+    function evaluateCurrent(final) {
+      if (!current) return;
+      if (Spicetify.Player.data?.item?.uri !== current.track.uri) {
+        current = null;
+        return;
       }
+      const result = evaluateTrack(current.track, ctx(!final));
+      if (result.verdict === "pending" && !final) return;
+      const track = current.track;
+      current = null;
+      clearTimeout(currentDeadline);
       if (result.verdict === "blocked") skip(track, result);
+    }
+
+    function checkCurrent() {
+      clearTimeout(currentDeadline);
+      current = null;
+      if (!settings.enabled) return;
+      const track = trackFromItem(Spicetify.Player.data?.item);
+      if (!track || !isMusic(track.uri)) return;
+      const ids = track.artists.map((a) => a.id).filter(Boolean);
+      current = { track, ids: new Set(ids) };
+      lookup(ids, { priority: true, urgent: true });
+      evaluateCurrent(false);
+      if (current)
+        currentDeadline = setTimeout(
+          () => evaluateCurrent(true),
+          SKIP_DECISION_DEADLINE_MS,
+        );
       prefetchQueue();
     }
 
@@ -494,9 +547,8 @@ if (typeof module === "object" && module.exports) {
         const track = trackFromItem(t.contextTrack || t);
         track?.artists.forEach((a) => a.id && ids.push(a.id));
       }
-      lookup(ids, true);
+      lookup(ids, { priority: true });
     }
-
     Spicetify.Player.addEventListener("songchange", () => checkCurrent());
     checkCurrent();
 
