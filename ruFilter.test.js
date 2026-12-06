@@ -2,6 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
   textVerdict,
+  genreCodes,
   isRussianByCountries,
   idFromUri,
   evaluateTrack,
@@ -176,4 +177,28 @@ test("evaluateTrack: local files without artist ids use text only", () => {
       .verdict,
     "blocked",
   );
+});
+
+test("genreCodes maps Spotify genre tags", () => {
+  assert.deepEqual(genreCodes(["russian pop", "russian hip hop"]), ["RU-G"]);
+  assert.deepEqual(genreCodes(["russian trap", "ukrainian pop"]), ["RU-G", "UA-G"]);
+  assert.deepEqual(genreCodes(["ukrainian indie"]), ["UA-G"]);
+  assert.deepEqual(genreCodes(["pop", "dance pop", "belarusian rock"]), []);
+  assert.deepEqual(genreCodes([]), []);
+  assert.deepEqual(genreCodes(undefined), []);
+});
+
+test("isRussianByCountries combines genre and country codes", () => {
+  assert.equal(isRussianByCountries(["RU-G"]), true);
+  assert.equal(isRussianByCountries(["RU-G", "UA-G"]), false);
+  assert.equal(isRussianByCountries(["RU-G", "UA"]), false);
+  assert.equal(isRussianByCountries(["RU", "UA-G"]), false);
+});
+
+test("evaluateTrack: Russian genre blocks a Latin-named artist", () => {
+  const t = { title: "ELLA", artists: [{ id: "sf", name: "SUPERFRESH" }] };
+  const r = evaluateTrack(t, ctx({ countriesOf: () => ["RU-G"] }));
+  assert.deepEqual(r, { verdict: "blocked", reason: "Russian genre", artist: "SUPERFRESH" });
+  const both = evaluateTrack(t, ctx({ countriesOf: () => ["RU", "RU-G"] }));
+  assert.equal(both.reason, "Russian artist");
 });
