@@ -1,0 +1,78 @@
+# Russian Filter for Spicetify
+
+A [Spicetify](https://spicetify.app) extension that keeps Russian music out of your Spotify:
+
+- **Auto-skips** Russian songs as soon as they start playing.
+- **Dims or hides** them in playlists, albums, search results and the queue.
+- Lets you **block** or **always allow** any artist from the right-click menu.
+
+Spotify itself has no way to filter music by language, so this fills the gap.
+
+![Preview](preview.png)
+
+## How it decides
+
+Checks run in this order:
+
+1. **Your lists.** An artist you marked _Always allow_ is never filtered. An artist you blocked always is.
+2. **Artist country.** If any artist on the track is Russian, it's blocked. The country comes from [Wikidata](https://www.wikidata.org) (citizenship or country of origin) and falls back to [MusicBrainz](https://musicbrainz.org). Both are matched by the artist's exact Spotify ID, never by name, so artists who share a name aren't confused. Results are cached locally for 180 days.
+3. **Text.** The title, artist names and album title are checked for Russian:
+   - letters only Russian uses: ы, э, ё;
+   - common Russian words that differ in Ukrainian, such as что, это, тебя, любовь, сердце.
+
+   Text containing letters Russian doesn't have counts as **not Russian**: Ukrainian і ї є ґ, Belarusian ў, and the extra letters of Kazakh, Kyrgyz, Tatar and similar languages. Bulgarian and Serbian are left alone as well.
+
+If too many tracks in a row are Russian, the extension pauses playback instead of skipping forever.
+
+## Install
+
+### From Marketplace
+
+Open **Marketplace** in Spotify, go to **Extensions** and search for **Russian Filter**.
+
+### Manually
+
+1. Download [`ruFilter.js`](ruFilter.js) into your Spicetify `Extensions` folder (`spicetify path userdata` shows where it is; on macOS and Linux it's `~/.config/spicetify/Extensions`).
+2. Run:
+
+   ```bash
+   spicetify config extensions ruFilter.js
+   spicetify apply
+   ```
+
+## Usage
+
+- **Right-click a song or artist → Russian filter** to _Block artist_, _Always allow artist_ or _Reset artist (automatic)_. On a song, this applies to its first-listed artist.
+- **Click your avatar (top right) → Russian filter** for settings:
+  - turn the filter on or off;
+  - hide blocked tracks instead of dimming them;
+  - turn the online country lookup on or off;
+  - turn title and name detection on or off;
+  - turn skip notifications on or off;
+  - see your blocked and allowed artists;
+  - clear the country cache.
+
+Hover over a dimmed track to see why it was flagged.
+
+## Limitations
+
+- **Home and recommendations aren't hidden.** Blocked tracks still appear there; they just won't play.
+- **Soviet-era artists** are usually listed as Soviet Union rather than Russia, so they're only caught by title, by name, or when you block them yourself.
+- **Russian artists with Latin-script names** are caught only if Wikidata or MusicBrainz knows their country. Otherwise, block them once from the right-click menu.
+- **First lookup may let a second of audio through.** A track by an artist that isn't cached yet can play briefly while the lookup runs. Upcoming tracks in your queue are looked up in advance to avoid this.
+
+## Privacy
+
+The country lookup sends only Spotify artist IDs to Wikidata and MusicBrainz. No account data is sent. You can turn the lookup off in settings and rely on text detection and your own lists. All lists and the cache are stored locally in Spotify.
+
+## Development
+
+The detection logic is plain JavaScript with no dependencies. Tests use Node's built-in test runner:
+
+```bash
+node --test
+```
+
+## License
+
+[MIT](LICENSE)
