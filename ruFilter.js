@@ -214,8 +214,15 @@ if (typeof module === "object" && module.exports) {
       await new Promise((r) => setTimeout(r, 300));
     }
 
-    const { evaluateTrack, idFromUri, genreCodes, base62ToHex, hexToBase62 } =
-      RuFilterCore;
+    const {
+      evaluateTrack,
+      idFromUri,
+      genreCodes,
+      base62ToHex,
+      hexToBase62,
+      listsFromLegacy,
+      listSets,
+    } = RuFilterCore;
     const KEY = "ru-filter:";
     const DAY = 24 * 60 * 60 * 1000;
     const FOUND_TTL = 180 * DAY;
@@ -251,16 +258,39 @@ if (typeof module === "object" && module.exports) {
       },
       load("settings", {}),
     );
-    const blocked = new Set(load("blocked", []));
-    const allowed = new Set(load("allowed", []));
     const countryCache = load("countries", {});
     const artistNames = load("names", {});
+    let lists = load("lists", null);
+    if (!lists) {
+      lists = listsFromLegacy(
+        load("blocked", []),
+        load("allowed", []),
+        artistNames,
+      );
+      save("lists", lists);
+      Spicetify.LocalStorage.remove(KEY + "blocked");
+      Spicetify.LocalStorage.remove(KEY + "allowed");
+    }
+    const blocked = new Set();
+    const allowed = new Set();
+    const rebuildSets = () => {
+      const sets = listSets(lists);
+      blocked.clear();
+      allowed.clear();
+      sets.blocked.forEach((id) => blocked.add(id));
+      sets.allowed.forEach((id) => allowed.add(id));
+    };
+    rebuildSets();
 
     const saveSettings = () => save("settings", settings);
     const saveLists = () => {
-      save("blocked", [...blocked]);
-      save("allowed", [...allowed]);
+      save("lists", lists);
       save("names", artistNames);
+    };
+    const setArtist = (id, state, name) => {
+      lists[id] = { state, name: name || "", t: Date.now() };
+      rebuildSets();
+      saveLists();
     };
     let cacheSaveTimer = null;
     const saveCacheSoon = () => {
@@ -845,13 +875,12 @@ if (typeof module === "object" && module.exports) {
 
     const isTrackOrArtist = (uris) => uris.length === 1 && !!parseUri(uris[0]);
 
-    function menuAction(apply, message) {
+    function menuAction(state, message) {
       return async (uris) => {
         try {
           const artist = await primaryArtistOf(uris[0]);
           artistNames[artist.id] = artist.name;
-          apply(artist.id);
-          saveLists();
+          setArtist(artist.id, state, artist.name);
           refreshLists();
           Spicetify.showNotification(message(artist.name));
           if (blocked.has(artist.id)) checkCurrent();
@@ -870,31 +899,16 @@ if (typeof module === "object" && module.exports) {
       [
         new Spicetify.ContextMenu.Item(
           "Block artist",
-          menuAction(
-            (id) => {
-              allowed.delete(id);
-              blocked.add(id);
-            },
-            (name) => `Blocked ${name}`,
-          ),
+          menuAction("blocked", (name) => `Blocked ${name}`),
         ),
         new Spicetify.ContextMenu.Item(
           "Always allow artist",
-          menuAction(
-            (id) => {
-              blocked.delete(id);
-              allowed.add(id);
-            },
-            (name) => `${name} will never be filtered`,
-          ),
+          menuAction("allowed", (name) => `${name} will never be filtered`),
         ),
         new Spicetify.ContextMenu.Item(
           "Reset artist (automatic)",
           menuAction(
-            (id) => {
-              blocked.delete(id);
-              allowed.delete(id);
-            },
+            "auto",
             (name) => `${name} is back to automatic detection`,
           ),
         ),
@@ -924,8 +938,9 @@ if (typeof module === "object" && module.exports) {
         const escape = (s) =>
           String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
         const list = (set) =>
-          [...set].map((id) => escape(artistNames[id] || id)).join(", ") ||
-          "none";
+          [...set]
+            .map((id) => escape(artistNames[id] || lists[id]?.name || id))
+            .join(", ") || "none";
         const status =
           Object.entries(health)
             .map(

@@ -22,6 +22,7 @@ function makeEnv({
   metaGenres = {},
   metaTracks = {},
   rowTracks = {},
+  stored = {},
   gqlTracks = {},
 }) {
   const rows = [];
@@ -37,7 +38,7 @@ function makeEnv({
     gql: [],
   };
   const listeners = {};
-  const store = new Map();
+  const store = new Map(Object.entries(stored));
   class Item {
     constructor(...a) {
       this.args = a;
@@ -66,6 +67,7 @@ function makeEnv({
     LocalStorage: {
       get: (k) => store.get(k) ?? null,
       set: (k, v) => store.set(k, v),
+      remove: (k) => store.delete(k),
     },
     showNotification: (m) => calls.notes.push(m),
     PopupModal: { display() {} },
@@ -241,6 +243,11 @@ const track = (uri, title, artists) => ({
   album: { name: "Single" },
   artists: artists.map(([id, name]) => ({ uri: `spotify:artist:${id}`, name })),
 });
+
+const blockedIds = (env) =>
+  Object.entries(JSON.parse(env.store.get("ru-filter:lists")))
+    .filter(([, e]) => e.state === "blocked")
+    .map(([id]) => id);
 
 (async () => {
   // A: Latin-named artist unknown to Wikidata/MusicBrainz, tagged "russian pop" by Spotify
@@ -423,7 +430,7 @@ const track = (uri, title, artists) => ({
     const env = makeEnv({ webApiError: true, rowTracks: { tr1: row } });
     await sleep(400);
     await env.clickMenu("Block artist", "spotify:track:tr1");
-    assert.deepEqual(JSON.parse(env.store.get("ru-filter:blocked")), ["sf"]);
+    assert.deepEqual(blockedIds(env), ["sf"]);
     assert.equal(env.calls.notes.at(-1), "Blocked SUPERFRESH");
     console.log("L ok: blocked from the clicked row:", env.calls.notes.at(-1));
   }
@@ -440,7 +447,7 @@ const track = (uri, title, artists) => ({
     });
     await sleep(400);
     await env.clickMenu("Block artist", "spotify:track:5TrackELLAxXOLOD000002");
-    assert.deepEqual(JSON.parse(env.store.get("ru-filter:blocked")), [
+    assert.deepEqual(blockedIds(env), [
       "3SupErFr3shArt1st00001",
     ]);
     console.log("M ok: blocked via metadata:", env.calls.notes.at(-1));
@@ -469,13 +476,51 @@ const track = (uri, title, artists) => ({
     });
     await sleep(400);
     await env.clickMenu("Block artist", "spotify:track:5TrackELLAxXOLOD000002");
-    assert.deepEqual(JSON.parse(env.store.get("ru-filter:blocked")), [
+    assert.deepEqual(blockedIds(env), [
       "3SupErFr3shArt1st00001",
     ]);
     assert.equal(env.calls.notes.at(-1), "Blocked SUPERFRESH");
     assert.deepEqual(env.calls.gql, ["queryTrackArtists"]);
     assert.ok(!env.calls.cosmos.some((u) => u.includes("/v1/tracks/")));
     console.log("O ok: blocked via GraphQL:", env.calls.notes.at(-1));
+  }
+  // P: lists saved by an older version convert to the timestamped map
+  {
+    const env = makeEnv({
+      stored: {
+        "ru-filter:blocked": JSON.stringify(["old1"]),
+        "ru-filter:allowed": JSON.stringify(["ok1"]),
+        "ru-filter:names": JSON.stringify({ old1: "Old Band" }),
+      },
+    });
+    await sleep(400);
+    assert.deepEqual(JSON.parse(env.store.get("ru-filter:lists")), {
+      old1: { state: "blocked", name: "Old Band", t: 0 },
+      ok1: { state: "allowed", name: "", t: 0 },
+    });
+    assert.equal(env.store.has("ru-filter:blocked"), false);
+    await env.play(track("spotify:track:p1", "Song", [["old1", "Old Band"]]));
+    await sleep(300);
+    assert.equal(env.calls.next, 1, "P: converted block still skips");
+    console.log("P ok: old lists converted");
+  }
+  // Q: Reset keeps a timestamped "auto" entry so the reset can reach the server
+  {
+    const row = {
+      querySelectorAll: () => [
+        { getAttribute: () => "/artist/sf", textContent: "SUPERFRESH" },
+      ],
+      querySelector: () => ({ textContent: "ELLA" }),
+    };
+    const env = makeEnv({ rowTracks: { tr1: row } });
+    await sleep(400);
+    await env.clickMenu("Block artist", "spotify:track:tr1");
+    await env.clickMenu("Reset artist (automatic)", "spotify:track:tr1");
+    const entry = JSON.parse(env.store.get("ru-filter:lists")).sf;
+    assert.equal(entry.state, "auto");
+    assert.ok(entry.t > 0);
+    assert.deepEqual(blockedIds(env), []);
+    console.log("Q ok: reset stored as auto");
   }
   console.log("ALL HARNESS SCENARIOS PASSED");
 })().catch((e) => {
