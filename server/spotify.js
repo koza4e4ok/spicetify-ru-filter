@@ -11,6 +11,11 @@ class SpotifyError extends Error {
 
 class AuthRevokedError extends Error {}
 
+function retryAfterMs(res) {
+  const s = Number(res.headers.get("retry-after"));
+  return (s > 0 ? s : 5) * 1000;
+}
+
 function createSpotify({
   fetch,
   clientId,
@@ -20,8 +25,14 @@ function createSpotify({
 }) {
   let accessToken = null;
   let expiresAt = 0;
+  let refreshing = null;
 
-  async function refresh() {
+  function refresh() {
+    refreshing ??= doRefresh().finally(() => (refreshing = null));
+    return refreshing;
+  }
+
+  async function doRefresh() {
     const res = await fetch("https://accounts.spotify.com/api/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -41,9 +52,10 @@ function createSpotify({
       throw new SpotifyError(
         res.status,
         `token refresh ${res.status} ${body.error || ""}`.trim(),
+        res.status === 429 ? retryAfterMs(res) : 0,
       );
     accessToken = body.access_token;
-    expiresAt = now() + (body.expires_in - 60) * 1000;
+    expiresAt = now() + ((body.expires_in || 3600) - 60) * 1000;
     if (body.refresh_token) saveRefreshToken(body.refresh_token);
   }
 
@@ -59,11 +71,7 @@ function createSpotify({
       return request(method, path, true);
     }
     if (res.status === 429)
-      throw new SpotifyError(
-        429,
-        "Spotify rate limit",
-        Number(res.headers.get("retry-after") || 5) * 1000,
-      );
+      throw new SpotifyError(429, "Spotify rate limit", retryAfterMs(res));
     if (res.status === 204) return null;
     if (!res.ok)
       throw new SpotifyError(

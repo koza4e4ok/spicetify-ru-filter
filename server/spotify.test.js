@@ -95,3 +95,27 @@ test("invalid_grant throws AuthRevokedError", async () => {
   ]);
   await assert.rejects(spotify.current(), AuthRevokedError);
 });
+
+test("concurrent requests share one token refresh", async () => {
+  const { spotify, calls } = make([
+    TOKEN,
+    ["/me/player/queue", () => json(200, { queue: [] })],
+    ["/me/player/currently-playing", () => json(204, null)],
+  ]);
+  await Promise.all([spotify.current(), spotify.queue()]);
+  assert.equal(
+    calls.filter((c) => c.url.includes("accounts.spotify.com")).length,
+    1,
+  );
+});
+
+test("429 with Retry-After 0 still backs off", async () => {
+  const { spotify } = make([
+    TOKEN,
+    ["/me/player/next", () => json(429, {}, { "Retry-After": "0" })],
+  ]);
+  await assert.rejects(
+    spotify.next(),
+    (e) => e instanceof SpotifyError && e.retryAfterMs === 5000,
+  );
+});
