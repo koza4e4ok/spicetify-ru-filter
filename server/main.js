@@ -17,7 +17,12 @@ const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // A rotated token is used only while the configured initial token is
 // unchanged, so a fresh login from auth.js replaces a revoked rotation.
-function createTokenStore(file, initial, write = writeJsonAtomic) {
+function createTokenStore(
+  file,
+  initial,
+  write = writeJsonAtomic,
+  health = null,
+) {
   const saved = readJson(file, null);
   let current =
     saved?.initial === initial && saved.current ? saved.current : initial;
@@ -26,8 +31,10 @@ function createTokenStore(file, initial, write = writeJsonAtomic) {
     try {
       write(file, { initial, current });
       dirty = false;
+      health?.record("Token store");
     } catch (e) {
       dirty = true;
+      health?.record("Token store", e);
       console.error("[ru-skipper] saving the refresh token failed:", e.message);
     }
   };
@@ -71,11 +78,13 @@ async function runLoop({ skipper, bot, health, sleep = realSleep }) {
 async function main() {
   const config = loadConfig();
   fs.mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
+  const health = createHealth();
   const tokens = createTokenStore(
     path.join(config.stateDir, "refresh-token.json"),
     config.initialRefreshToken,
+    writeJsonAtomic,
+    health,
   );
-  const health = createHealth();
   const lists = createListStore(path.join(config.stateDir, "lists.json"));
   const lookup = createLookup({
     fetch,

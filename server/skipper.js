@@ -95,7 +95,9 @@ function createSkipper({
       if (!dryRun) await spotify.pause();
       notify.alert(
         "loop",
-        "Too many Russian tracks in a row, so I paused playback.",
+        dryRun
+          ? "Too many Russian tracks in a row. Outside dry run I would pause playback."
+          : "Too many Russian tracks in a row, so I paused playback.",
       );
       return;
     }
@@ -130,6 +132,7 @@ function createSkipper({
     nowPlaying: () => nowPlaying,
     setPaused(value) {
       paused = value;
+      streak = 0;
     },
     isPaused: () => paused,
     stats: () => ({ ...stats }),

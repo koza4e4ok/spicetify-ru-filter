@@ -50,13 +50,20 @@ test("a rotated token survives restarts until a new login replaces it", () => {
 test("a failed write keeps the rotated token in memory and retries it", () => {
   let fail = true;
   const writes = [];
-  const store = createTokenStore("f", "r0", (file, data) => {
-    if (fail) throw new Error("disk full");
-    writes.push(data);
-  });
+  const health = createHealth();
+  const store = createTokenStore(
+    "f",
+    "r0",
+    (file, data) => {
+      if (fail) throw new Error("disk full");
+      writes.push(data);
+    },
+    health,
+  );
   store.save("r1");
   assert.equal(store.get(), "r1");
   assert.deepEqual(writes, []);
+  assert.match(health.summary(), /Token store/);
   fail = false;
   assert.equal(store.get(), "r1");
   assert.deepEqual(writes, [{ initial: "r0", current: "r1" }]);

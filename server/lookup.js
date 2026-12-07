@@ -65,7 +65,10 @@ function createLookup({
       await res.body?.cancel();
       return null;
     }
-    if (!res.ok) throw new Error(`${new URL(url).host} ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(`${new URL(url).host} ${res.status}`);
+    }
     return res.json();
   }
 

@@ -210,3 +210,34 @@ test("after the pause the streak starts fresh", async () => {
   assert.equal(calls.pause, 1);
   assert.equal(calls.next, 17);
 });
+
+test("/pause and /resume start a fresh skip streak", async () => {
+  const currents = [];
+  for (let i = 0; i < 16; i++) {
+    const it = item(`q${i}`, "Song", [["ru1", "Star"]]);
+    currents.push(playing(it), playing(it));
+  }
+  const { skipper, calls } = setup({ countries: { ru1: ["RU"] }, currents });
+  for (let i = 0; i < 14; i++) await skipper.tick();
+  skipper.setPaused(true);
+  skipper.setPaused(false);
+  for (let i = 0; i < 2; i++) await skipper.tick();
+  assert.equal(calls.next, 16);
+  assert.equal(calls.pause, 0);
+});
+
+test("the loop guard in dry run says it would pause", async () => {
+  const currents = [];
+  for (let i = 0; i < 16; i++) {
+    const it = item(`d${i}`, "Song", [["ru1", "Star"]]);
+    currents.push(playing(it), playing(it));
+  }
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents,
+    dryRun: true,
+  });
+  for (let i = 0; i < 16; i++) await skipper.tick();
+  assert.equal(calls.pause, 0);
+  assert.match(calls.alerts[0].text, /would pause/);
+});
