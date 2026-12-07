@@ -50,6 +50,7 @@ test("refreshes once, reuses the token and saves a rotated refresh token", async
   assert.deepEqual(await spotify.current(), {
     playing: true,
     item: { uri: "spotify:track:x" },
+    progressMs: null,
   });
   await spotify.current();
   assert.equal(calls.filter((c) => c.url.includes("accounts")).length, 1);
@@ -79,6 +80,25 @@ test("a plain-text body (POST /me/player/next) isn't parsed as JSON", async () =
     ],
   ]);
   assert.equal(await spotify.next(), null);
+});
+
+test("current() reports progress; devices() lists the open devices", async () => {
+  const { spotify } = make([
+    TOKEN,
+    [
+      "currently-playing",
+      () =>
+        json(200, { is_playing: true, progress_ms: 1234, item: { uri: "u" } }),
+    ],
+    [
+      "/me/player/devices",
+      () => json(200, { devices: [{ type: "Computer", name: "Mac" }] }),
+    ],
+  ]);
+  assert.equal((await spotify.current()).progressMs, 1234);
+  assert.deepEqual(await spotify.devices(), [
+    { type: "Computer", name: "Mac" },
+  ]);
 });
 
 test("401 refreshes the token and retries once", async () => {
@@ -158,7 +178,11 @@ test("a failing refresh-token save doesn't fail the request", async () => {
       throw new Error("disk full");
     },
   });
-  assert.deepEqual(await spotify.current(), { playing: true, item: null });
+  assert.deepEqual(await spotify.current(), {
+    playing: true,
+    item: null,
+    progressMs: null,
+  });
   await spotify.current();
   assert.match(used[0], /refresh_token=r0/);
   assert.match(used[1], /refresh_token=r1/);

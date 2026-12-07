@@ -1,6 +1,12 @@
 const { evaluateTrack } = require("../ruFilter.js");
 
-const PLAYING_MS = 3000;
+const PLAYING_MS = 2000;
+const AFTER_SKIP_MS = 800;
+const END_MARGIN_MS = 300;
+const MIN_POLL_MS = 500;
+// The desktop extension skips about 1 s into a track; give it the first try.
+const DESKTOP_GRACE_MS = 1500;
+const DEVICES_EVERY_MS = 60000;
 const PAUSED_MS = 15000;
 const IDLE_MS = 60000;
 const MAX_SKIPS = 15;
@@ -35,6 +41,8 @@ function createSkipper({
   let nowPlaying = null;
   let paused = false;
   let streak = 0;
+  let desktopOpen = false;
+  let devicesCheckedAt = -Infinity;
   const stats = { day: "", skips: 0 };
 
   function decide(track) {
@@ -71,12 +79,35 @@ function createSkipper({
       .catch(() => {});
   }
 
-  async function handle(item) {
-    if (!isTrack(item)) return;
+  async function refreshDevices() {
+    if (!spotify.devices || now() - devicesCheckedAt < DEVICES_EVERY_MS) return;
+    devicesCheckedAt = now();
+    try {
+      const open = (await spotify.devices()).some((d) => d.type === "Computer");
+      if (open !== desktopOpen)
+        log(`[skipper] desktop app ${open ? "open" : "closed"}`);
+      desktopOpen = open;
+    } catch {}
+  }
+
+  function nextDelay(cur, polledAt) {
+    const duration = cur.item?.duration_ms;
+    if (typeof cur.progressMs !== "number" || !duration) return PLAYING_MS;
+    const remaining = duration - cur.progressMs - (now() - polledAt);
+    return Math.max(
+      MIN_POLL_MS,
+      Math.min(PLAYING_MS, remaining + END_MARGIN_MS),
+    );
+  }
+
+  // Returns true when it skipped (or would have, in dry run).
+  async function handle(cur, polledAt) {
+    const item = cur.item;
+    if (!isTrack(item)) return false;
     const track = trackFromApi(item);
     nowPlaying = track;
     prefetch();
-    if (paused) return;
+    if (paused) return false;
     const ids = track.artists.map((a) => a.id).filter(Boolean);
     await Promise.race([
       lookup.lookup(ids, { urgent: true }),
@@ -88,12 +119,16 @@ function createSkipper({
     );
     if (result.verdict !== "blocked") {
       streak = 0;
-      return;
+      return false;
     }
 
+    if (desktopOpen) {
+      const played = (cur.progressMs ?? 0) + (now() - polledAt);
+      if (played < DESKTOP_GRACE_MS) await sleep(DESKTOP_GRACE_MS - played);
+    }
     // The desktop extension (or the user) may already have moved on.
     const again = await spotify.current();
-    if (!again?.playing || again.item?.uri !== track.uri) return;
+    if (!again?.playing || again.item?.uri !== track.uri) return false;
 
     if (streak >= MAX_SKIPS) {
       streak = 0;
@@ -104,18 +139,25 @@ function createSkipper({
           ? "Too many Russian tracks in a row. Outside dry run I would pause playback."
           : "Too many Russian tracks in a row, so I paused playback.",
       );
-      return;
+      return false;
     }
     streak++;
     if (!dryRun) await spotify.next();
+    if (typeof again.progressMs === "number")
+      log(
+        `[skipper] ${dryRun ? "would skip" : "skipped"} ${(again.progressMs / 1000).toFixed(1)} s in`,
+      );
     countSkip();
     const artist =
       track.artists.find((a) => a.name === result.artist) || track.artists[0];
     notify.skipped({ track, result, artist, dryRun });
+    return true;
   }
 
   return {
     async tick() {
+      refreshDevices();
+      const polledAt = now();
       const cur = await spotify.current();
       const state = !cur
         ? "no active device"
@@ -132,13 +174,13 @@ function createSkipper({
       if (cur.item.uri !== lastUri) {
         lastUri = cur.item.uri;
         try {
-          await handle(cur.item);
+          if (await handle(cur, polledAt)) return AFTER_SKIP_MS;
         } catch (e) {
           lastUri = null;
           throw e;
         }
       }
-      return PLAYING_MS;
+      return nextDelay(cur, polledAt);
     },
     recheck() {
       lastUri = null;

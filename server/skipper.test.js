@@ -18,14 +18,16 @@ function setup({
   currents,
   now,
   log,
+  devices,
 }) {
-  const calls = { next: 0, pause: 0, skipped: [], alerts: [] };
+  const calls = { next: 0, pause: 0, skipped: [], alerts: [], sleeps: [] };
   let n = 0;
   const spotify = {
     current: async () => currents[Math.min(n++, currents.length - 1)],
     queue: async () => [],
     next: async () => calls.next++,
     pause: async () => calls.pause++,
+    ...(devices ? { devices: async () => devices } : {}),
   };
   const lookup = { countriesOf: (id) => countries[id], lookup: async () => {} };
   const lists = {
@@ -44,6 +46,9 @@ function setup({
     deadlineMs: 20,
     now,
     log,
+    sleep: async (ms) => {
+      calls.sleeps.push(ms);
+    },
   });
   return { skipper, calls };
 }
@@ -56,7 +61,7 @@ test("skips a Russian artist and reports it", async () => {
     countries: { ru1: ["RU"] },
     currents: [playing(it)],
   });
-  assert.equal(await skipper.tick(), 3000);
+  assert.equal(await skipper.tick(), 800, "checks again soon after a skip");
   assert.equal(calls.next, 1);
   assert.equal(calls.skipped[0].result.reason, "Russian artist");
   assert.deepEqual(calls.skipped[0].artist, { id: "ru1", name: "SUPERFRESH" });
@@ -169,7 +174,7 @@ test("an ad keeps the fast poll so the next track is checked quickly", async () 
   const { skipper, calls } = setup({
     currents: [{ playing: true, item: null }],
   });
-  assert.equal(await skipper.tick(), 3000);
+  assert.equal(await skipper.tick(), 2000);
   assert.equal(calls.next, 0);
 });
 
@@ -259,4 +264,50 @@ test("logs playback state changes and each decision", async () => {
     "[skipper] playing",
     "[skipper] ELLA — SUPERFRESH: blocked (Russian artist)",
   ]);
+});
+
+test("checks again just after the current track should end", async () => {
+  let t = 0;
+  const it = item("e1", "Song", [["x", "Someone"]], { duration_ms: 200000 });
+  const { skipper } = setup({
+    currents: [{ playing: true, item: it, progressMs: 199000 }],
+    now: () => t,
+  });
+  assert.equal(await skipper.tick(), 1300);
+});
+
+test("never polls a playing track faster than every 0.5 s", async () => {
+  const it = item("e2", "Song", [["x", "Someone"]], { duration_ms: 1000 });
+  const { skipper } = setup({
+    currents: [{ playing: true, item: it, progressMs: 5000 }],
+  });
+  assert.equal(await skipper.tick(), 500);
+});
+
+test("with the desktop app open, waits until 1.5 s in before skipping", async () => {
+  let t = 0;
+  const it = item("g1", "Song", [["ru1", "Star"]]);
+  const cur = { playing: true, item: it, progressMs: 400 };
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents: [cur, cur],
+    devices: [{ type: "Smartphone" }, { type: "Computer" }],
+    now: () => t,
+  });
+  await skipper.tick();
+  assert.ok(calls.sleeps.includes(1100), `sleeps: ${calls.sleeps}`);
+  assert.equal(calls.next, 1);
+});
+
+test("without the desktop app, skips without waiting", async () => {
+  const it = item("g2", "Song", [["ru1", "Star"]]);
+  const cur = { playing: true, item: it, progressMs: 400 };
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents: [cur, cur],
+    devices: [{ type: "Smartphone" }],
+  });
+  await skipper.tick();
+  assert.ok(!calls.sleeps.some((ms) => ms > 20), `sleeps: ${calls.sleeps}`);
+  assert.equal(calls.next, 1);
 });

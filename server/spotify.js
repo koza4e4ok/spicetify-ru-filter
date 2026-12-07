@@ -104,8 +104,15 @@ function createSpotify({
     async current() {
       const body = await request("GET", "/me/player/currently-playing");
       return body
-        ? { playing: !!body.is_playing, item: body.item || null }
+        ? {
+            playing: !!body.is_playing,
+            item: body.item || null,
+            progressMs: body.progress_ms ?? null,
+          }
         : null;
+    },
+    async devices() {
+      return (await request("GET", "/me/player/devices"))?.devices || [];
     },
     async queue() {
       return (await request("GET", "/me/player/queue"))?.queue || [];
