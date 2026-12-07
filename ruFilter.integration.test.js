@@ -512,11 +512,33 @@ const blockedIds = (env) =>
       old1: { state: "blocked", name: "Old Band", t: 0 },
       ok1: { state: "allowed", name: "", t: 0 },
     });
-    assert.equal(env.store.has("ru-filter:blocked"), false);
+    assert.deepEqual(JSON.parse(env.store.get("ru-filter:blocked")), ["old1"]);
+    assert.deepEqual(JSON.parse(env.store.get("ru-filter:allowed")), ["ok1"]);
     await env.play(track("spotify:track:p1", "Song", [["old1", "Old Band"]]));
     await sleep(300);
     assert.equal(env.calls.next, 1, "P: converted block still skips");
     console.log("P ok: old lists converted");
+  }
+  // P2: an id added to the legacy array by an older version is merged in
+  {
+    const env = makeEnv({
+      stored: {
+        "ru-filter:lists": JSON.stringify({
+          a1: { state: "allowed", name: "A", t: 5 },
+        }),
+        "ru-filter:blocked": JSON.stringify(["extra1"]),
+        "ru-filter:allowed": JSON.stringify(["a1"]),
+      },
+    });
+    await sleep(400);
+    assert.deepEqual(JSON.parse(env.store.get("ru-filter:lists")), {
+      a1: { state: "allowed", name: "A", t: 5 },
+      extra1: { state: "blocked", name: "", t: 0 },
+    });
+    await env.play(track("spotify:track:p2", "Song", [["extra1", "X"]]));
+    await sleep(300);
+    assert.equal(env.calls.next, 1, "P2: legacy-only block still skips");
+    console.log("P2 ok: legacy extras merged");
   }
   // Q: Reset keeps a timestamped "auto" entry so the reset can reach the server
   {

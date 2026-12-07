@@ -262,16 +262,11 @@ if (typeof module === "object" && module.exports) {
     const countryCache = load("countries", {});
     const artistNames = load("names", {});
     let lists = load("lists", null);
-    if (!lists) {
-      lists = listsFromLegacy(
-        load("blocked", []),
-        load("allowed", []),
-        artistNames,
-      );
-      save("lists", lists);
-      Spicetify.LocalStorage.remove(KEY + "blocked");
-      Spicetify.LocalStorage.remove(KEY + "allowed");
-    }
+    // An older version may have changed the legacy arrays meanwhile.
+    lists = mergeLists(
+      lists || {},
+      listsFromLegacy(load("blocked", []), load("allowed", []), artistNames),
+    );
     const blocked = new Set();
     const allowed = new Set();
     const rebuildSets = () => {
@@ -285,9 +280,13 @@ if (typeof module === "object" && module.exports) {
 
     const saveSettings = () => save("settings", settings);
     const saveLists = () => {
+      const sets = listSets(lists);
       save("lists", lists);
+      save("blocked", [...sets.blocked]);
+      save("allowed", [...sets.allowed]);
       save("names", artistNames);
     };
+    saveLists();
     const setArtist = (id, state, name) => {
       lists[id] = { state, name: name || "", t: Date.now() };
       rebuildSets();
@@ -804,12 +803,13 @@ if (typeof module === "object" && module.exports) {
           signal: controller.signal,
         });
         if (!res.ok) throw new Error(`sync server ${res.status}`);
-        const merged = mergeLists(lists, await res.json());
+        const remote = await res.json();
+        const merged = mergeLists(lists, remote);
         const changed = JSON.stringify(merged) !== JSON.stringify(lists);
         lists = merged;
         if (changed) {
           rebuildSets();
-          save("lists", lists);
+          saveLists();
           refreshLists();
           checkCurrent();
         }
