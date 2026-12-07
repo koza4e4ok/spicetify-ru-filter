@@ -25,6 +25,7 @@ function makeEnv({
   stored = {},
   gqlTracks = {},
   syncServer = { lists: {}, fail: false },
+  storageFull = false,
 }) {
   const rows = [];
   const menus = [];
@@ -68,7 +69,10 @@ function makeEnv({
     ContextMenu: { Item, SubMenu },
     LocalStorage: {
       get: (k) => store.get(k) ?? null,
-      set: (k, v) => store.set(k, v),
+      set: (k, v) => {
+        if (storageFull) throw new Error("QuotaExceededError");
+        store.set(k, v);
+      },
       remove: (k) => store.delete(k),
     },
     showNotification: (m) => calls.notes.push(m),
@@ -615,6 +619,18 @@ const blockedIds = (env) =>
   await sleep(400);
   assert.equal(env.calls.sync.length, 0);
   console.log("T ok: sync is off by default");
+}
+// U: full storage at startup doesn't stop filtering
+{
+  const env = makeEnv({
+    storageFull: true,
+    stored: { "ru-filter:blocked": JSON.stringify(["full1"]) },
+  });
+  await sleep(400);
+  await env.play(track("spotify:track:u1", "Song", [["full1", "Full"]]));
+  await sleep(300);
+  assert.equal(env.calls.next, 1, "U: still skips with full storage");
+  console.log("U ok: full storage doesn't stop filtering");
 }
 console.log("ALL HARNESS SCENARIOS PASSED");
 })().catch((e) => {

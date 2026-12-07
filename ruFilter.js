@@ -245,8 +245,15 @@ if (typeof module === "object" && module.exports) {
         return fallback;
       }
     };
-    const save = (name, value) =>
-      Spicetify.LocalStorage.set(KEY + name, JSON.stringify(value));
+    const save = (name, value) => {
+      try {
+        Spicetify.LocalStorage.set(KEY + name, JSON.stringify(value));
+      } catch (e) {
+        console.warn(`[ru-filter] saving ${name} failed`, e);
+        // Deferred: this can run at startup, before the health map exists.
+        setTimeout(() => record("Storage", e));
+      }
+    };
 
     const settings = Object.assign(
       {
