@@ -17,6 +17,7 @@ function setup({
   dryRun = false,
   currents,
   now,
+  log,
 }) {
   const calls = { next: 0, pause: 0, skipped: [], alerts: [] };
   let n = 0;
@@ -42,6 +43,7 @@ function setup({
     dryRun,
     deadlineMs: 20,
     now,
+    log,
   });
   return { skipper, calls };
 }
@@ -240,4 +242,21 @@ test("the loop guard in dry run says it would pause", async () => {
   for (let i = 0; i < 16; i++) await skipper.tick();
   assert.equal(calls.pause, 0);
   assert.match(calls.alerts[0].text, /would pause/);
+});
+
+test("logs playback state changes and each decision", async () => {
+  const lines = [];
+  const it = item("l1", "ELLA", [["ru1", "SUPERFRESH"]]);
+  const { skipper } = setup({
+    countries: { ru1: ["RU"] },
+    dryRun: true,
+    currents: [null, null, playing(it), playing(it), playing(it)],
+    log: (l) => lines.push(l),
+  });
+  for (let i = 0; i < 4; i++) await skipper.tick();
+  assert.deepEqual(lines, [
+    "[skipper] no active device",
+    "[skipper] playing",
+    "[skipper] ELLA — SUPERFRESH: blocked (Russian artist)",
+  ]);
 });

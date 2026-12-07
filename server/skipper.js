@@ -28,8 +28,10 @@ function createSkipper({
   deadlineMs = 4500,
   now = Date.now,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  log = () => {},
 }) {
   let lastUri = null;
+  let lastState = null;
   let nowPlaying = null;
   let paused = false;
   let streak = 0;
@@ -81,6 +83,9 @@ function createSkipper({
       sleep(deadlineMs),
     ]);
     const result = decide(track);
+    log(
+      `[skipper] ${track.title} — ${track.artists.map((a) => a.name).join(", ")}: ${result.verdict}${result.reason ? ` (${result.reason})` : ""}`,
+    );
     if (result.verdict !== "blocked") {
       streak = 0;
       return;
@@ -112,6 +117,15 @@ function createSkipper({
   return {
     async tick() {
       const cur = await spotify.current();
+      const state = !cur
+        ? "no active device"
+        : !cur.playing
+          ? "paused"
+          : cur.item
+            ? "playing"
+            : "playing without track info (ad?)";
+      if (state !== lastState) log(`[skipper] ${state}`);
+      lastState = state;
       if (!cur) return IDLE_MS;
       if (!cur.playing) return PAUSED_MS;
       if (!cur.item) return PLAYING_MS;

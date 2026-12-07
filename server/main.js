@@ -69,7 +69,11 @@ async function runLoop({ skipper, bot, health, sleep = realSleep }) {
         MAX_DELAY_MS,
         e.retryAfterMs || Math.min(60000, 1000 * 2 ** failures++),
       );
-      if (!e.retryAfterMs) console.error("[ru-skipper]", e.message);
+      if (e.retryAfterMs)
+        console.error(
+          `[ru-skipper] Spotify rate limit, waiting ${Math.round(delay / 1000)} s`,
+        );
+      else console.error("[ru-skipper]", e.message);
     }
     await sleep(delay);
   }
@@ -108,6 +112,7 @@ async function main() {
     lookup,
     lists,
     dryRun: config.dryRun,
+    log: (line) => console.log(line),
     notify: {
       skipped: (x) => bot.skipped(x),
       alert: (kind, text) => bot.alert(kind, text),
