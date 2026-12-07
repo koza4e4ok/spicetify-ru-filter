@@ -316,8 +316,8 @@ if (typeof module === "object" && module.exports) {
     }
 
     // CosmosAsync often resolves with { error } or { code } instead of throwing.
-    async function cosmosGet(url) {
-      const res = await Spicetify.CosmosAsync.get(url);
+    async function cosmosGet(url, headers) {
+      const res = await Spicetify.CosmosAsync.get(url, undefined, headers);
       if (!res || res.error || res.code) {
         const err = res?.error;
         const status = err?.status || res?.code || "";
@@ -329,6 +329,39 @@ if (typeof module === "object" && module.exports) {
 
     const metadataUrl = (type, id) =>
       `https://spclient.wg.spotify.com/metadata/4/${type}/${base62ToHex(id)}?market=from_token`;
+
+    // The metadata service answers in protobuf unless JSON is asked for explicitly.
+    const metadataGet = (type, id) =>
+      cosmosGet(metadataUrl(type, id), { Accept: "application/json" });
+
+    // Spotify's own GraphQL client; definitions register lazily, so fall back to known hashes.
+    const GQL_HASHES = {
+      queryTrackArtists:
+        "ee2b038198f5e62c679c3996584d9249bbee55fe69fc212271c56492a022c798",
+      getTrack:
+        "e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b",
+    };
+    async function graphql(name, variables) {
+      const request = Spicetify.GraphQL?.Request;
+      if (typeof request !== "function") throw new Error("GraphQL unavailable");
+      const def = Spicetify.GraphQL.Definitions?.[name] || {
+        name,
+        operation: "query",
+        sha256Hash: GQL_HASHES[name],
+        value: null,
+      };
+      const res = await request(def, variables);
+      if (!res?.data) {
+        const msg = res?.errors?.[0]?.message || "empty response";
+        throw new Error(`GraphQL ${name}: ${msg}`);
+      }
+      return res.data;
+    }
+
+    const artistFromGql = (a) => ({
+      id: idFromUri(a?.uri),
+      name: a?.profile?.name || "",
+    });
 
     async function wikidataBatch(ids) {
       const values = ids.map((id) => `"${id}"`).join(" ");
@@ -367,7 +400,7 @@ if (typeof module === "object" && module.exports) {
       }
       for (const id of priorityIds.slice(0, 5)) {
         try {
-          const meta = await cosmosGet(metadataUrl("artist", id));
+          const meta = await metadataGet("artist", id);
           if (!Array.isArray(meta.genre))
             throw new Error("metadata has no genre field");
           found.set(id, meta.genre);
@@ -712,34 +745,52 @@ if (typeof module === "object" && module.exports) {
         const t = trackFromItem(item);
         if (t?.uri === uri && t.artists[0]?.id) return t.artists;
       }
+      const sources = [
+        [
+          "Track info (GraphQL)",
+          async () => {
+            const data = await graphql("queryTrackArtists", { trackUri: uri });
+            return (data.trackUnion?.artists?.items || []).map(artistFromGql);
+          },
+        ],
+        [
+          "Track info (GraphQL track)",
+          async () => {
+            const t = (await graphql("getTrack", { uri })).trackUnion;
+            return [
+              ...(t?.firstArtist?.items || []),
+              ...(t?.otherArtists?.items || []),
+            ].map(artistFromGql);
+          },
+        ],
+        [
+          "Track info (metadata)",
+          async () =>
+            ((await metadataGet("track", trackId)).artist || []).map((a) => ({
+              id: hexToBase62(a.gid),
+              name: a.name,
+            })),
+        ],
+        [
+          "Track info (Web API)",
+          async () =>
+            (
+              (await cosmosGet(`https://api.spotify.com/v1/tracks/${trackId}`))
+                .artists || []
+            ).map((a) => ({ id: a.id, name: a.name })),
+        ],
+      ];
       const errors = [];
-      try {
-        const meta = await cosmosGet(metadataUrl("track", trackId));
-        const artists = (meta.artist || []).map((a) => ({
-          id: hexToBase62(a.gid),
-          name: a.name,
-        }));
-        if (!artists.length) throw new Error("metadata has no artists");
-        record("Track info (metadata)");
-        return artists;
-      } catch (e) {
-        record("Track info (metadata)", e);
-        errors.push(e.message);
-      }
-      try {
-        const data = await cosmosGet(
-          `https://api.spotify.com/v1/tracks/${trackId}`,
-        );
-        const artists = (data.artists || []).map((a) => ({
-          id: a.id,
-          name: a.name,
-        }));
-        if (!artists.length) throw new Error("Web API has no artists");
-        record("Track info (Web API)");
-        return artists;
-      } catch (e) {
-        record("Track info (Web API)", e);
-        errors.push(e.message);
+      for (const [source, load] of sources) {
+        try {
+          const artists = (await load()).filter((a) => a.id);
+          if (!artists.length) throw new Error("no artists in response");
+          record(source);
+          return artists;
+        } catch (e) {
+          record(source, e);
+          errors.push(`${source}: ${e.message}`);
+        }
       }
       throw new Error(errors.join("; "));
     }
@@ -753,7 +804,7 @@ if (typeof module === "object" && module.exports) {
           document.querySelector(`a[href$="/artist/${id}"]`)?.textContent;
         if (!name) {
           try {
-            name = (await cosmosGet(metadataUrl("artist", id))).name;
+            name = (await metadataGet("artist", id)).name;
           } catch {}
         }
         return { id, name: name || id };

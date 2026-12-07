@@ -22,11 +22,20 @@ function makeEnv({
   metaGenres = {},
   metaTracks = {},
   rowTracks = {},
+  gqlTracks = {},
 }) {
   const rows = [];
   const menus = [];
   const observers = [];
-  const calls = { next: 0, pause: 0, notes: [], cosmos: [], fetch: [], mb: [] };
+  const calls = {
+    next: 0,
+    pause: 0,
+    notes: [],
+    cosmos: [],
+    fetch: [],
+    mb: [],
+    gql: [],
+  };
   const listeners = {};
   const store = new Map();
   class Item {
@@ -60,13 +69,40 @@ function makeEnv({
     },
     showNotification: (m) => calls.notes.push(m),
     PopupModal: { display() {} },
+    GraphQL: {
+      Definitions: {},
+      Request: async (def, vars) => {
+        calls.gql.push(def.name);
+        if (!/^[0-9a-f]{64}$/.test(def.sha256Hash || ""))
+          return { errors: [{ message: "PersistedQueryNotFound" }] };
+        const artists = gqlTracks[(vars.trackUri || vars.uri).split(":")[2]];
+        if (!artists) return { data: { trackUnion: { __typename: "NotFound" } } };
+        const items = artists.map(([id, name]) => ({
+          uri: `spotify:artist:${id}`,
+          profile: { name },
+        }));
+        if (def.name === "queryTrackArtists")
+          return { data: { trackUnion: { __typename: "Track", artists: { items } } } };
+        return {
+          data: {
+            trackUnion: {
+              __typename: "Track",
+              firstArtist: { items: items.slice(0, 1) },
+              otherArtists: { items: items.slice(1) },
+            },
+          },
+        };
+      },
+    },
     CosmosAsync: {
-      get: async (url) => {
+      get: async (url, body, headers) => {
         calls.cosmos.push(url);
         if (webApiError && url.includes("api.spotify.com"))
           return { error: { status: 429, message: "API rate limit exceeded" } };
         const meta = url.match(/metadata\/4\/(artist|track)\/([0-9a-f]{32})/);
         if (meta) {
+          if (headers?.Accept !== "application/json")
+            throw new SyntaxError("Unexpected token '\\n', \"\\n\\u0016\" is not valid JSON");
           const id = core.hexToBase62(meta[2]);
           if (meta[1] === "artist")
             return id in metaGenres
@@ -419,6 +455,27 @@ const track = (uri, title, artists) => ({
       /couldn't read this track's artist \(.*404.*429 API rate limit exceeded\)/,
     );
     console.log("N ok:", env.calls.notes.at(-1));
+  }
+  // O: the reported case: Web API rate-limited, no row on screen -> artist read via Spotify GraphQL
+  {
+    const env = makeEnv({
+      webApiError: true,
+      gqlTracks: {
+        "5TrackELLAxXOLOD000002": [
+          ["3SupErFr3shArt1st00001", "SUPERFRESH"],
+          ["4E11aArt1st00000000002", "ELLA"],
+        ],
+      },
+    });
+    await sleep(400);
+    await env.clickMenu("Block artist", "spotify:track:5TrackELLAxXOLOD000002");
+    assert.deepEqual(JSON.parse(env.store.get("ru-filter:blocked")), [
+      "3SupErFr3shArt1st00001",
+    ]);
+    assert.equal(env.calls.notes.at(-1), "Blocked SUPERFRESH");
+    assert.deepEqual(env.calls.gql, ["queryTrackArtists"]);
+    assert.ok(!env.calls.cosmos.some((u) => u.includes("/v1/tracks/")));
+    console.log("O ok: blocked via GraphQL:", env.calls.notes.at(-1));
   }
   console.log("ALL HARNESS SCENARIOS PASSED");
 })().catch((e) => {
