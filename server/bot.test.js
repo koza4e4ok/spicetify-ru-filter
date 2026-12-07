@@ -5,7 +5,7 @@ const { createBot } = require("./bot.js");
 const A = "3SupErFr3shArt1st00001";
 const T = "5TrackELLAxXOLOD000002";
 
-function setup({ playing = null } = {}) {
+function setup({ playing = null, buttons } = {}) {
   const sent = [];
   const edits = [];
   const store = {};
@@ -39,6 +39,7 @@ function setup({ playing = null } = {}) {
     spotify,
     health: { summary: () => "ok" },
     now: () => clock,
+    buttons,
   });
   const msg = (text) => bot.handle({ message: { chat: { id: 1 }, text } });
   return { bot, msg, sent, edits, store, state, tick: (ms) => (clock += ms) };
@@ -95,6 +96,19 @@ test("skip message has an Allow button", async () => {
   await new Promise((r) => setImmediate(r));
   assert.equal(s.sent[0].text, "Skipped ELLA — SUPERFRESH (Russian artist)");
   assert.deepEqual(s.sent[0].buttons, [["Allow artist", `allow:${A}`]]);
+});
+
+test("in send-only mode the skip message has no buttons", async () => {
+  const s = setup({ buttons: false });
+  s.bot.skipped({
+    track: { title: "ELLA", artists: [{ id: A, name: "SUPERFRESH" }] },
+    result: { reason: "Russian artist", artist: "SUPERFRESH" },
+    artist: { id: A, name: "SUPERFRESH" },
+    dryRun: true,
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(s.sent[0].text, "Would skip ELLA — SUPERFRESH (Russian artist)");
+  assert.deepEqual(s.sent[0].buttons, []);
 });
 
 test("alerts of one kind are sent at most once an hour", async () => {

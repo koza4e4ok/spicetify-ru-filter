@@ -23,6 +23,7 @@ function loadConfig(env = process.env) {
     stateDir: env.STATE_DIRECTORY || path.join(__dirname, "..", "state"),
     syncPort: Number(env.SYNC_PORT || 8787),
     dryRun: env.DRY_RUN === "1",
+    telegramPoll: env.TELEGRAM_POLL !== "0",
   };
 }
 

@@ -46,6 +46,7 @@ function createBot({
   health,
   now = Date.now,
   log = console.error,
+  buttons = true,
 }) {
   const names = new Map();
   const lastAlert = new Map();
@@ -185,7 +186,7 @@ function createBot({
         if (target?.id) names.set(target.id, target.name);
         send(
           `${dryRun ? "Would skip" : "Skipped"} ${track.title} — ${who} (${result.reason})`,
-          target?.id ? [["Allow artist", `allow:${target.id}`]] : [],
+          buttons && target?.id ? [["Allow artist", `allow:${target.id}`]] : [],
         );
       } catch (e) {
         log("[bot]", e.message);

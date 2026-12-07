@@ -76,7 +76,7 @@ The country lookup sends only Spotify artist IDs to Wikidata and MusicBrainz. No
 Spotify's mobile apps can't run extensions. If you have Spotify Premium and a small always-on Linux server, the skipper in [`server/`](server) skips Russian songs on every device on your account: phone, car, speakers and the web player. It uses the same detection rules as the extension. It can't use Spotify's genre tags, because Spotify no longer gives them to small developer apps.
 
 - **How it works:** it checks what's playing every few seconds through the Spotify Web API. Expect 1–4 seconds of a Russian song before it's skipped.
-- **Telegram control:** each skip is posted to a Telegram bot with an **Allow artist** button. `/block` blocks the artist playing now; `/block`, `/allow` and `/reset` also accept Spotify links. `/lists`, `/status`, `/pause` and `/resume` are there too.
+- **Telegram control:** each skip is posted to a Telegram bot with an **Allow artist** button. `/block` blocks the artist playing now; `/block`, `/allow` and `/reset` also accept Spotify links. `/lists`, `/status`, `/pause` and `/resume` are there too. If another program already reads your bot's messages, add `TELEGRAM_POLL=0` to `/etc/ru-skipper/env`: the skipper then only posts messages, without buttons or commands.
 - **List sync:** profile menu → **Russian filter → Sync lists with server…** keeps the extension's blocked and allowed artists in sync with the server. Sync is off until you enter a server address and token.
 
 Setup, on a server with Node.js 24+, systemd and (for list sync) Tailscale:

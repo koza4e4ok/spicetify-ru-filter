@@ -113,7 +113,14 @@ async function main() {
       alert: (kind, text) => bot.alert(kind, text),
     },
   });
-  bot = createBot({ telegram, lists, skipper, spotify, health });
+  bot = createBot({
+    telegram,
+    lists,
+    skipper,
+    spotify,
+    health,
+    buttons: config.telegramPoll,
+  });
 
   createSyncServer({
     lists,
@@ -125,7 +132,8 @@ async function main() {
       process.exit(1);
     })
     .listen(config.syncPort, "127.0.0.1");
-  telegram.poll((u) => bot.handle(u));
+  // TELEGRAM_POLL=0: another process polls this bot, so only send.
+  if (config.telegramPoll) telegram.poll((u) => bot.handle(u));
   setInterval(() => {
     const failing = health.failingLongerThan(FAILING_ALERT_MS);
     if (failing.length)
@@ -135,9 +143,9 @@ async function main() {
       );
   }, 60 * 1000);
 
-  const mode = config.dryRun
-    ? " in dry-run mode (reporting, not skipping)"
-    : "";
+  const mode =
+    (config.dryRun ? " in dry-run mode (reporting, not skipping)" : "") +
+    (config.telegramPoll ? "" : ", without Telegram commands");
   console.log(`[ru-skipper] started${mode}`);
   telegram
     .send(`Russian filter skipper started${mode}.`)
