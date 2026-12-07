@@ -54,3 +54,10 @@ test("pollOnce only passes the owner's updates and advances the offset", async (
   assert.deepEqual(seen, [10]);
   assert.equal(bodies[1].offset, 12);
 });
+
+test("a non-JSON response reports the method and status", async () => {
+  const fetch = async () =>
+    new Response("<html>Bad Gateway</html>", { status: 502 });
+  const tg = createTelegram({ fetch, token: "T", chatId: "111" });
+  await assert.rejects(() => tg.send("hi"), /Telegram sendMessage 502/);
+});

@@ -23,7 +23,8 @@ function createTelegram({ fetch, token, chatId, log = console }) {
       body: JSON.stringify(params),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const body = await res.json();
+    const body = await res.json().catch(() => null);
+    if (!body) throw new Error(`Telegram ${method} ${res.status}`);
     if (!body.ok)
       throw new Error(`Telegram ${method}: ${body.description || res.status}`);
     return body.result;

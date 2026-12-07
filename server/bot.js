@@ -1,6 +1,7 @@
 const { parseCommand, parseSpotifyRef } = require("./telegram.js");
 
 const HOUR = 60 * 60 * 1000;
+const CHUNK = 4000;
 const ARTIST_ID = /^[A-Za-z0-9]{22}$/;
 const STATE_BY_CMD = { block: "blocked", allow: "allowed", reset: "auto" };
 const STATE_BY_BUTTON = { block: "blocked", allow: "allowed" };
@@ -20,6 +21,23 @@ const HELP = [
   "Or just send me a Spotify link.",
 ].join("\n");
 
+class UserError extends Error {}
+
+function chunkLines(text) {
+  const chunks = [];
+  let current = "";
+  for (const line of text.split("\n")) {
+    if (current && current.length + 1 + line.length > CHUNK) {
+      chunks.push(current);
+      current = line;
+    } else {
+      current = current ? `${current}\n${line}` : line;
+    }
+  }
+  chunks.push(current);
+  return chunks;
+}
+
 function createBot({
   telegram,
   lists,
@@ -27,13 +45,12 @@ function createBot({
   spotify,
   health,
   now = Date.now,
+  log = console.error,
 }) {
   const names = new Map();
   const lastAlert = new Map();
   const send = (text, buttons) =>
-    telegram
-      .send(text, buttons)
-      .catch((e) => console.error("[bot]", e.message));
+    telegram.send(text, buttons).catch((e) => log("[bot]", e.message));
 
   async function artistOf(ref) {
     if (ref.type === "artist") {
@@ -44,7 +61,7 @@ function createBot({
       };
     }
     const a = (await spotify.track(ref.id))?.artists?.[0];
-    if (!a) throw new Error("I couldn't read that song's artist.");
+    if (!a) throw new UserError("I couldn't read that song's artist.");
     return { id: a.id, name: a.name };
   }
 
@@ -52,17 +69,22 @@ function createBot({
     if (!arg) {
       const a = skipper.nowPlaying()?.artists?.[0];
       if (!a?.id)
-        throw new Error("Nothing is playing. Send a Spotify link instead.");
+        throw new UserError("Nothing is playing. Send a Spotify link instead.");
       return a;
     }
     const ref = parseSpotifyRef(arg);
-    if (!ref) throw new Error("That isn't a Spotify song or artist link.");
+    if (!ref) throw new UserError("That isn't a Spotify song or artist link.");
     return artistOf(ref);
   }
 
   function apply(artist, state) {
-    lists.set(artist.id, state, artist.name);
-    skipper.recheck();
+    try {
+      lists.set(artist.id, state, artist.name);
+      skipper.recheck();
+    } catch (e) {
+      log("[bot]", e);
+      throw new UserError("Couldn't save the list. Check the server log.");
+    }
     return CONFIRM[state](artist.name);
   }
 
@@ -73,7 +95,12 @@ function createBot({
         .map(([id, e]) => e.name || id);
     const b = of("blocked");
     const a = of("allowed");
-    return `Blocked (${b.length}): ${b.join(", ") || "none"}\n\nAlways allowed (${a.length}): ${a.join(", ") || "none"}`;
+    const section = (title, names) =>
+      [
+        `${title} (${names.length}):`,
+        ...(names.length ? names : ["none"]),
+      ].join("\n");
+    return `${section("Blocked", b)}\n\n${section("Always allowed", a)}`;
   }
 
   function statusText() {
@@ -104,7 +131,10 @@ function createBot({
     const { cmd, arg } = command;
     if (STATE_BY_CMD[cmd])
       return telegram.send(apply(await target(arg), STATE_BY_CMD[cmd]));
-    if (cmd === "lists") return telegram.send(listsText());
+    if (cmd === "lists") {
+      for (const chunk of chunkLines(listsText())) await telegram.send(chunk);
+      return;
+    }
     if (cmd === "status") return telegram.send(statusText());
     if (cmd === "pause") {
       skipper.setPaused(true);
@@ -121,11 +151,15 @@ function createBot({
   async function onCallback(q) {
     const [action, id] = String(q.data || "").split(":");
     const state = STATE_BY_BUTTON[action];
-    if (!state || !ARTIST_ID.test(id))
-      return telegram.answer(q.id, "Unknown button");
-    const name = names.get(id) || lists.get(id)?.name || id;
+    const answer = (text) => telegram.answer(q.id, text).catch(() => {});
+    if (!state || !ARTIST_ID.test(id)) return answer("Unknown button");
+    await answer("Done");
+    const name =
+      names.get(id) ||
+      lists.get(id)?.name ||
+      (await spotify.artist(id).catch(() => null))?.name ||
+      id;
     const text = apply({ id, name }, state);
-    await telegram.answer(q.id, text);
     if (q.message?.message_id)
       await telegram.edit(q.message.message_id, `${q.message.text}\n\n${text}`);
   }
@@ -136,22 +170,35 @@ function createBot({
         if (update.callback_query) await onCallback(update.callback_query);
         else if (update.message?.text) await onMessage(update.message.text);
       } catch (e) {
-        await send(e.message);
+        if (e instanceof UserError) await send(e.message);
+        else {
+          log("[bot]", e);
+          await send("Something went wrong. Check the server log.");
+        }
       }
     },
     skipped({ track, result, artist, dryRun }) {
-      const who = result.artist || track.artists.map((a) => a.name).join(", ");
-      if (artist?.id) names.set(artist.id, artist.name);
-      send(
-        `${dryRun ? "Would skip" : "Skipped"} ${track.title} — ${who} (${result.reason})`,
-        artist?.id ? [["Allow artist", `allow:${artist.id}`]] : [],
-      );
+      try {
+        const target = artist?.id ? artist : track.artists?.[0];
+        const who =
+          result.artist || (track.artists || []).map((a) => a.name).join(", ");
+        if (target?.id) names.set(target.id, target.name);
+        send(
+          `${dryRun ? "Would skip" : "Skipped"} ${track.title} — ${who} (${result.reason})`,
+          target?.id ? [["Allow artist", `allow:${target.id}`]] : [],
+        );
+      } catch (e) {
+        log("[bot]", e.message);
+      }
     },
     alert(kind, text) {
       const last = lastAlert.get(kind);
       if (last !== undefined && now() - last < HOUR) return;
       lastAlert.set(kind, now());
-      send(`⚠️ ${text}`);
+      telegram.send(`⚠️ ${text}`).catch((e) => {
+        lastAlert.delete(kind);
+        log("[bot]", e.message);
+      });
     },
   };
 }

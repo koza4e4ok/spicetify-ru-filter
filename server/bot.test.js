@@ -114,3 +114,135 @@ test("/pause and /resume toggle skipping", async () => {
   await s.msg("/resume");
   assert.equal(s.state.paused, false);
 });
+
+function tapEvent(data) {
+  return {
+    callback_query: {
+      id: "q",
+      data,
+      message: { message_id: 5, text: "SUPERFRESH", chat: { id: 1 } },
+    },
+  };
+}
+
+function build(overrides = {}) {
+  const sent = [];
+  const edits = [];
+  const logged = [];
+  const sets = [];
+  const telegram = {
+    send: async (text, buttons) => sent.push({ text, buttons }),
+    edit: async (id, text) => edits.push({ id, text }),
+    answer: async () => {},
+    ...overrides.telegram,
+  };
+  const bot = createBot({
+    telegram,
+    lists: {
+      get: () => undefined,
+      set: (...args) => sets.push(args),
+      all: () => ({}),
+      ...overrides.lists,
+    },
+    skipper: { recheck() {}, nowPlaying: () => null },
+    spotify: { artist: async () => ({ name: "X" }), ...overrides.spotify },
+    health: { summary: () => "ok" },
+    log: (...args) => logged.push(args),
+  });
+  return { bot, sent, edits, logged, sets };
+}
+
+test("/lists is sent in chunks of at most 4000 characters", async () => {
+  const store = {};
+  for (let i = 0; i < 600; i++)
+    store[`id${i}`] = { state: "blocked", name: `Artist Number ${i}`, t: 1 };
+  const s = build({ lists: { all: () => store } });
+  await s.bot.handle({ message: { chat: { id: 1 }, text: "/lists" } });
+  assert.ok(s.sent.length > 1);
+  for (const m of s.sent) assert.ok(m.text.length <= 4000);
+  const lines = s.sent.flatMap((m) => m.text.split("\n"));
+  for (let i = 0; i < 600; i++)
+    assert.equal(lines.filter((l) => l === `Artist Number ${i}`).length, 1);
+});
+
+test("a throwing lists.set from a button is logged and answered generically", async () => {
+  const answers = [];
+  const s = build({
+    telegram: { answer: async (id, t) => answers.push(t) },
+    lists: {
+      set: () => {
+        throw new Error("disk full");
+      },
+    },
+  });
+  await s.bot.handle(tapEvent(`block:${A}`));
+  assert.equal(answers.length, 1);
+  assert.equal(s.sent[0].text, "Couldn't save the list. Check the server log.");
+  assert.equal(s.logged[0][1].message, "disk full");
+});
+
+test("a rejecting answer does not stop the confirmation edit", async () => {
+  const s = build({
+    telegram: {
+      answer: async () => {
+        throw new Error("query is too old");
+      },
+    },
+  });
+  await s.bot.handle(tapEvent(`block:${A}`));
+  assert.match(s.edits[0].text, /Blocked/);
+});
+
+test("other handler errors are generic", async () => {
+  const failing = build({
+    spotify: {
+      artist: async () => {
+        throw new Error("secret detail");
+      },
+    },
+  });
+  await failing.bot.handle({
+    message: { chat: { id: 1 }, text: `https://open.spotify.com/artist/${A}` },
+  });
+  assert.equal(
+    failing.sent[0].text,
+    "Something went wrong. Check the server log.",
+  );
+});
+
+test("a button tap after a restart looks the artist name up", async () => {
+  const s = build();
+  await s.bot.handle(tapEvent(`block:${A}`));
+  assert.deepEqual(s.sets[0], [A, "blocked", "X"]);
+});
+
+test("a failed alert send does not suppress the next alert", async () => {
+  let calls = 0;
+  const s = build({
+    telegram: {
+      send: async (text) => {
+        calls++;
+        if (calls === 1) throw new Error("network");
+      },
+    },
+  });
+  s.bot.alert("auth", "x");
+  await new Promise((r) => setImmediate(r));
+  s.bot.alert("auth", "x");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 2);
+});
+
+test("skipped never throws and omits the button without an artist", async () => {
+  const s = build();
+  assert.doesNotThrow(() =>
+    s.bot.skipped({
+      track: { title: "ELLA", artists: [] },
+      result: { reason: "Russian artist", artist: "SUPERFRESH" },
+      dryRun: false,
+    }),
+  );
+  await new Promise((r) => setImmediate(r));
+  assert.equal(s.sent[0].text, "Skipped ELLA — SUPERFRESH (Russian artist)");
+  assert.deepEqual(s.sent[0].buttons, []);
+});
