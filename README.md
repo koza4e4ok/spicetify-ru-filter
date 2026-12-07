@@ -47,7 +47,7 @@ Open **Marketplace** in Spotify, go to **Extensions** and search for **Russian F
 
 ## Usage
 
-- **Right-click a song or artist → Russian filter** to _Block artist_, _Always allow artist_ or _Reset artist (automatic)_. On a song, this applies to its first-listed artist.
+- **Right-click a song or artist → Russian filter** to _Block artist_, _Always allow artist_ or _Reset artist (automatic)_. On a song, this applies to its first-listed artist. The artist is read from the row on screen or the player when possible, otherwise from Spotify's own GraphQL API (the same one its _Go to artist_ menu uses), so it works even when Spotify's public Web API is rate-limited.
 - **Click your avatar (top right) → Russian filter** for settings:
   - turn the filter on or off;
   - hide blocked tracks instead of dimming them;
@@ -69,11 +69,11 @@ Hover over a dimmed track to see why it was flagged.
 
 ## Privacy
 
-The country lookup sends only Spotify artist IDs to Wikidata and MusicBrainz. No account data is sent. Genre tags come from Spotify itself. You can turn either lookup off in settings and rely on text detection and your own lists. All lists and the cache are stored locally in Spotify.
+The country lookup sends only Spotify artist IDs to Wikidata and MusicBrainz. No account data is sent. Genre tags and track artists come from Spotify itself. You can turn either lookup off in settings and rely on text detection and your own lists. All lists and the cache are stored locally in Spotify.
 
 ## Development
 
-The extension is plain JavaScript with no dependencies. Unit tests cover the detection logic, and integration tests run the whole extension against a mocked Spicetify, Spotify API, Wikidata and MusicBrainz. Both use Node's built-in test runner:
+The extension is plain JavaScript with no dependencies. Unit tests cover the detection logic, and integration tests run the whole extension against a mocked Spicetify (including its GraphQL client), Spotify API, Wikidata and MusicBrainz. Both use Node's built-in test runner:
 
 ```bash
 node --test
