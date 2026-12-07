@@ -1,0 +1,157 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { createSkipper } = require("./skipper.js");
+
+const item = (id, name, artists, extra = {}) => ({
+  type: "track",
+  uri: `spotify:track:${id}`,
+  name,
+  album: { name: "Single" },
+  artists: artists.map(([aid, an]) => ({ id: aid, name: an })),
+  ...extra,
+});
+
+function setup({ countries = {}, blocked = [], dryRun = false, currents }) {
+  const calls = { next: 0, pause: 0, skipped: [], alerts: [] };
+  let n = 0;
+  const spotify = {
+    current: async () => currents[Math.min(n++, currents.length - 1)],
+    queue: async () => [],
+    next: async () => calls.next++,
+    pause: async () => calls.pause++,
+  };
+  const lookup = { countriesOf: (id) => countries[id], lookup: async () => {} };
+  const lists = {
+    sets: () => ({ blocked: new Set(blocked), allowed: new Set() }),
+  };
+  const notify = {
+    skipped: (x) => calls.skipped.push(x),
+    alert: (kind, text) => calls.alerts.push({ kind, text }),
+  };
+  const skipper = createSkipper({
+    spotify,
+    lookup,
+    lists,
+    notify,
+    dryRun,
+    deadlineMs: 20,
+  });
+  return { skipper, calls };
+}
+
+const playing = (it) => ({ playing: true, item: it });
+
+test("skips a Russian artist and reports it", async () => {
+  const it = item("t1", "ELLA", [["ru1", "SUPERFRESH"]]);
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents: [playing(it)],
+  });
+  assert.equal(await skipper.tick(), 3000);
+  assert.equal(calls.next, 1);
+  assert.equal(calls.skipped[0].result.reason, "Russian artist");
+  assert.deepEqual(calls.skipped[0].artist, { id: "ru1", name: "SUPERFRESH" });
+  assert.equal(skipper.stats().skips, 1);
+});
+
+test("keeps an artist with a Ukrainian country", async () => {
+  const it = item("t2", "Hit", [["mix", "Dual"]]);
+  const { skipper, calls } = setup({
+    countries: { mix: ["RU", "UA"] },
+    currents: [playing(it)],
+  });
+  await skipper.tick();
+  assert.equal(calls.next, 0);
+});
+
+test("doesn't skip when the track changed before the skip", async () => {
+  const a = item("t3", "Hit", [["ru1", "Star"]]);
+  const b = item("t4", "Other", [["x", "Someone"]]);
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents: [playing(a), playing(b)],
+  });
+  await skipper.tick();
+  assert.equal(calls.next, 0);
+});
+
+test("pauses after 15 skips in 20 seconds", async () => {
+  const currents = [];
+  for (let i = 0; i < 16; i++) {
+    const it = item(`r${i}`, "Song", [["ru1", "Star"]]);
+    currents.push(playing(it), playing(it));
+  }
+  const { skipper, calls } = setup({ countries: { ru1: ["RU"] }, currents });
+  for (let i = 0; i < 16; i++) await skipper.tick();
+  assert.equal(calls.next, 15);
+  assert.equal(calls.pause, 1);
+  assert.equal(calls.alerts[0].kind, "loop");
+});
+
+test("dry run reports without skipping", async () => {
+  const it = item("t5", "Song", [["b1", "Blocked"]]);
+  const { skipper, calls } = setup({
+    blocked: ["b1"],
+    dryRun: true,
+    currents: [playing(it)],
+  });
+  await skipper.tick();
+  assert.equal(calls.next, 0);
+  assert.equal(calls.skipped[0].dryRun, true);
+});
+
+test("paused filter and episodes are left alone; idle and paused polling slow down", async () => {
+  const ru = item("t6", "Song", [["b1", "Blocked"]]);
+  const p = setup({ blocked: ["b1"], currents: [playing(ru)] });
+  p.skipper.setPaused(true);
+  await p.skipper.tick();
+  assert.equal(p.calls.next, 0);
+  const ep = setup({
+    blocked: ["b1"],
+    currents: [playing({ type: "episode", uri: "spotify:episode:e" })],
+  });
+  await ep.skipper.tick();
+  assert.equal(ep.calls.next, 0);
+  assert.equal(await setup({ currents: [null] }).skipper.tick(), 60000);
+  assert.equal(
+    await setup({ currents: [{ playing: false, item: ru }] }).skipper.tick(),
+    15000,
+  );
+});
+
+test("recheck re-decides the current track (e.g. after /block)", async () => {
+  const it = item("t7", "Song", [["b1", "Band"]]);
+  const blocked = [];
+  const { skipper, calls } = setup({ blocked, currents: [playing(it)] });
+  await skipper.tick();
+  assert.equal(calls.next, 0);
+  blocked.push("b1");
+  skipper.recheck();
+  await skipper.tick();
+  assert.equal(calls.next, 1);
+});
+
+test("a failed decision is retried on the next tick", async () => {
+  const it = item("t8", "Song", [["b1", "Band"]]);
+  let n = 0;
+  const calls = { next: 0 };
+  const skipper = createSkipper({
+    spotify: {
+      current: async () => {
+        n++;
+        if (n === 2) throw new Error("network");
+        return playing(it);
+      },
+      queue: async () => [],
+      next: async () => calls.next++,
+      pause: async () => {},
+    },
+    lookup: { countriesOf: () => undefined, lookup: async () => {} },
+    lists: { sets: () => ({ blocked: new Set(["b1"]), allowed: new Set() }) },
+    notify: { skipped() {}, alert() {} },
+    deadlineMs: 20,
+  });
+  await assert.rejects(skipper.tick());
+  await skipper.tick();
+  assert.equal(calls.next, 1);
+});
