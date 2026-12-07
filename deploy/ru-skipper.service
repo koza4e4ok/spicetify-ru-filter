@@ -1,0 +1,35 @@
+[Unit]
+Description=Russian Filter skipper (skips Russian songs on every Spotify device)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ruskip
+Group=ruskip
+WorkingDirectory=/opt/ru-skipper
+ExecStart=/usr/bin/node /opt/ru-skipper/server/main.js
+EnvironmentFile=-/etc/ru-skipper/env
+Environment=NODE_OPTIONS=--max-old-space-size=64
+StateDirectory=ru-skipper
+StateDirectoryMode=0700
+LoadCredential=spotify-client-id:/etc/ru-skipper/spotify-client-id
+LoadCredential=spotify-refresh-token:/etc/ru-skipper/spotify-refresh-token
+LoadCredential=telegram-bot-token:/etc/ru-skipper/telegram-bot-token
+LoadCredential=telegram-chat-id:/etc/ru-skipper/telegram-chat-id
+LoadCredential=sync-token:/etc/ru-skipper/sync-token
+Restart=always
+RestartSec=10
+MemoryMax=96M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -71,6 +71,26 @@ Hover over a dimmed track to see why it was flagged.
 
 The country lookup sends only Spotify artist IDs to Wikidata and MusicBrainz. No account data is sent. Genre tags and track artists come from Spotify itself. You can turn either lookup off in settings and rely on text detection and your own lists. All lists and the cache are stored locally in Spotify.
 
+## Skipping on your phone and other devices (optional)
+
+Spotify's mobile apps can't run extensions. If you have Spotify Premium and a small always-on Linux server, the skipper in [`server/`](server) skips Russian songs on every device on your account: phone, car, speakers and the web player. It uses the same detection rules as the extension. It can't use Spotify's genre tags, because Spotify no longer gives them to small developer apps.
+
+- **How it works:** it checks what's playing every few seconds through the Spotify Web API. Expect 1–4 seconds of a Russian song before it's skipped.
+- **Telegram control:** each skip is posted to a Telegram bot with an **Allow artist** button. `/block` blocks the artist playing now; `/block`, `/allow` and `/reset` also accept Spotify links. `/lists`, `/status`, `/pause` and `/resume` are there too.
+- **List sync:** profile menu → **Russian filter → Sync lists with server…** keeps the extension's blocked and allowed artists in sync with the server. Sync is off until you enter a server address and token.
+
+Setup, on a server with Node.js 24+, systemd and (for list sync) Tailscale:
+
+1. Create an app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard) with redirect URI `http://127.0.0.1:8888/callback`, and copy its client ID.
+2. Run `sudo bash deploy/install.sh` on the server. It lists the secret files it needs in `/etc/ru-skipper/`.
+3. Create those files (mode 600):
+   - `spotify-client-id`;
+   - `spotify-refresh-token`: run `node server/auth.js <client id>` on a computer with a browser, and pipe its output to the server;
+   - `telegram-bot-token` and `telegram-chat-id`: your bot's token and your own chat ID (send the bot any message first);
+   - `sync-token`: for example from `openssl rand -hex 32`.
+4. Run `sudo bash deploy/install.sh` again. The service starts in dry-run mode: it reports what it would skip without skipping. To start skipping, set `DRY_RUN=0` in `/etc/ru-skipper/env` and run `sudo systemctl restart ru-skipper`.
+5. For list sync, publish the endpoint inside your tailnet with `sudo tailscale serve --bg --https=8443 http://127.0.0.1:8787`. Then enter `https://<server's tailnet name>:8443` and the sync token in the extension.
+
 ## Development
 
 The extension is plain JavaScript with no dependencies. Unit tests cover the detection logic, and integration tests run the whole extension against a mocked Spicetify (including its GraphQL client), Spotify API, Wikidata and MusicBrainz. Both use Node's built-in test runner:
