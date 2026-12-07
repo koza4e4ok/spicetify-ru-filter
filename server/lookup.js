@@ -6,6 +6,7 @@ const NOT_FOUND_TTL = 30 * DAY;
 const RETRY_AFTER_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 4000;
 const BATCH = 50;
+const ARTIST_ID = /^[A-Za-z0-9]{22}$/;
 const QID_TO_CODE = { Q159: "RU", Q212: "UA" };
 const USER_AGENT =
   "RussianFilterSkipper/1.0 (+https://github.com/koza4e4ok/spicetify-ru-filter)";
@@ -32,7 +33,14 @@ function createLookup({
 
   function saveSoon() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => writeJsonAtomic(cacheFile, cache), 1000);
+    saveTimer = setTimeout(() => {
+      try {
+        writeJsonAtomic(cacheFile, cache);
+        health.record("Lookup cache");
+      } catch (e) {
+        health.record("Lookup cache", e);
+      }
+    }, 1000);
     saveTimer.unref?.();
   }
   function setCodes(id, codes) {
@@ -90,23 +98,26 @@ function createLookup({
   async function runMusicBrainz() {
     if (mbRunning) return;
     mbRunning = true;
-    while (mbQueue.length) {
-      const urgent = mbQueue.findIndex((x) => x.urgent);
-      const { id } = mbQueue.splice(urgent >= 0 ? urgent : 0, 1)[0];
-      try {
-        setCodes(id, await musicbrainz(id));
-        health.record("MusicBrainz");
-        finish(id);
-      } catch (e) {
-        health.record("MusicBrainz", e);
-        fail(id);
+    try {
+      while (mbQueue.length) {
+        const urgent = mbQueue.findIndex((x) => x.urgent);
+        const { id } = mbQueue.splice(urgent >= 0 ? urgent : 0, 1)[0];
+        try {
+          setCodes(id, await musicbrainz(id));
+          health.record("MusicBrainz");
+          finish(id);
+        } catch (e) {
+          health.record("MusicBrainz", e);
+          fail(id);
+        }
+        if (mbQueue.length) await sleep(mbIntervalMs);
       }
-      if (mbQueue.length) await sleep(mbIntervalMs);
+    } finally {
+      mbRunning = false;
     }
-    mbRunning = false;
   }
 
-  async function batch(ids, urgent) {
+  async function batch(ids) {
     let found;
     try {
       found = await wikidata(ids);
@@ -121,34 +132,37 @@ function createLookup({
       if (codes.length) {
         setCodes(id, codes);
         finish(id);
-      } else mbQueue.push({ id, urgent });
+      } else mbQueue.push({ id, urgent: !!inFlight.get(id)?.urgent });
     }
-    runMusicBrainz();
+    runMusicBrainz().catch(() => {});
   }
 
   function lookup(ids, { urgent = false } = {}) {
     const promises = [];
     const todo = [];
     for (const id of new Set(ids)) {
-      if (!id || countriesOf(id) !== undefined) continue;
+      if (!ARTIST_ID.test(id || "") || countriesOf(id) !== undefined) continue;
       const job = inFlight.get(id);
       if (job) {
         if (urgent) {
+          job.urgent = true;
           const queued = mbQueue.find((x) => x.id === id);
           if (queued) queued.urgent = true;
         }
         promises.push(job.promise);
         continue;
       }
-      if ((failedUntil.get(id) || 0) > now()) continue;
+      const until = failedUntil.get(id);
+      if (until && until <= now()) failedUntil.delete(id);
+      else if (until) continue;
       let resolve;
       const promise = new Promise((r) => (resolve = r));
-      inFlight.set(id, { promise, resolve });
+      inFlight.set(id, { promise, resolve, urgent });
       promises.push(promise);
       todo.push(id);
     }
     for (let i = 0; i < todo.length; i += BATCH)
-      batch(todo.slice(i, i + BATCH), urgent);
+      batch(todo.slice(i, i + BATCH)).catch(() => {});
     return Promise.all(promises).then(() => {});
   }
 

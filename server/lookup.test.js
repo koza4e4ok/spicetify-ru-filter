@@ -9,12 +9,13 @@ const { createHealth } = require("./health.js");
 const cacheFile = () =>
   path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ru-lookup-")), "cache.json");
 
-function fakeFetch({ wikidata = {}, mb = {}, wdFail = false }) {
+function fakeFetch({ wikidata = {}, mb = {}, wdFail = false, wdDelay = 0 }) {
   const calls = [];
   const ok = (body) => ({ ok: true, status: 200, json: async () => body });
   const fetch = async (url) => {
     calls.push(url);
     if (url.includes("wikidata")) {
+      if (wdDelay) await new Promise((r) => setTimeout(r, wdDelay));
       if (wdFail) return { ok: false, status: 503 };
       const ids = [
         ...decodeURIComponent(url).matchAll(/"([A-Za-z0-9]+)"/g),
@@ -37,44 +38,81 @@ function fakeFetch({ wikidata = {}, mb = {}, wdFail = false }) {
 
 const make = (opts, file = cacheFile()) => {
   const f = fakeFetch(opts);
+  const health = createHealth();
   const lookup = createLookup({
     fetch: f.fetch,
     cacheFile: file,
-    health: createHealth(),
+    health,
     mbIntervalMs: 0,
   });
-  return { ...lookup, calls: f.calls, file };
+  return { ...lookup, calls: f.calls, file, health };
 };
 
 test("Wikidata citizenship maps to RU and UA", async () => {
-  const l = make({ wikidata: { ru1: ["Q159"], ua1: ["Q212", "Q159"] } });
-  await l.lookup(["ru1", "ua1"], { urgent: true });
-  assert.deepEqual(l.countriesOf("ru1"), ["RU"]);
-  assert.deepEqual(l.countriesOf("ua1"), ["UA", "RU"]);
+  const l = make({
+    wikidata: {
+      ruArtist00000000000001: ["Q159"],
+      uaArtist00000000000002: ["Q212", "Q159"],
+    },
+  });
+  await l.lookup(["ruArtist00000000000001", "uaArtist00000000000002"], {
+    urgent: true,
+  });
+  assert.deepEqual(l.countriesOf("ruArtist00000000000001"), ["RU"]);
+  assert.deepEqual(l.countriesOf("uaArtist00000000000002"), ["UA", "RU"]);
   assert.equal(l.calls.length, 1);
 });
 
 test("falls back to MusicBrainz when Wikidata has nothing", async () => {
-  const l = make({ mb: { mb1: "RU" } });
-  await l.lookup(["mb1", "none1"]);
-  assert.deepEqual(l.countriesOf("mb1"), ["RU"]);
-  assert.deepEqual(l.countriesOf("none1"), []);
+  const l = make({ mb: { mbArtist00000000000003: "RU" } });
+  await l.lookup(["mbArtist00000000000003", "noneArtist000000000004"]);
+  assert.deepEqual(l.countriesOf("mbArtist00000000000003"), ["RU"]);
+  assert.deepEqual(l.countriesOf("noneArtist000000000004"), []);
 });
 
 test("a failed lookup isn't retried within 5 minutes", async () => {
   const l = make({ wdFail: true });
-  await l.lookup(["x1"]);
-  assert.equal(l.countriesOf("x1"), undefined);
-  await l.lookup(["x1"]);
+  await l.lookup(["xArtist000000000000005"]);
+  assert.equal(l.countriesOf("xArtist000000000000005"), undefined);
+  await l.lookup(["xArtist000000000000005"]);
   assert.equal(l.calls.length, 1);
 });
 
 test("cache survives a restart", async () => {
-  const first = make({ wikidata: { ru1: ["Q159"] } });
-  await first.lookup(["ru1"]);
+  const first = make({ wikidata: { ruArtist00000000000001: ["Q159"] } });
+  await first.lookup(["ruArtist00000000000001"]);
   first.flush();
   const second = make({}, first.file);
-  assert.deepEqual(second.countriesOf("ru1"), ["RU"]);
-  await second.lookup(["ru1"]);
+  assert.deepEqual(second.countriesOf("ruArtist00000000000001"), ["RU"]);
+  await second.lookup(["ruArtist00000000000001"]);
   assert.equal(second.calls.length, 0);
+});
+
+test("a cache write failure is recorded and doesn't crash", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ru-lookup-"));
+  const l = make(
+    { wikidata: { ruArtist00000000000001: ["Q159"] } },
+    path.join(dir, "missing", "cache.json"),
+  );
+  await l.lookup(["ruArtist00000000000001"]);
+  await new Promise((r) => setTimeout(r, 1100));
+  assert.deepEqual(l.countriesOf("ruArtist00000000000001"), ["RU"]);
+  assert.match(l.health.summary(), /Lookup cache: 0 ok, 1 failed/);
+});
+
+test("urgency survives the Wikidata phase", async () => {
+  const l = make({ wdDelay: 50 });
+  const p = ["p1", "p2", "p3", "cur"].map((n) => n.padEnd(22, "0"));
+  const cur = p[3];
+  const a = l.lookup(p);
+  const b = l.lookup([cur], { urgent: true });
+  await Promise.all([a, b]);
+  const mbCalls = l.calls.filter((u) => u.includes("musicbrainz"));
+  assert.match(decodeURIComponent(mbCalls[0]), new RegExp(cur));
+});
+
+test("invalid artist ids never reach a request", async () => {
+  const l = make({});
+  await l.lookup(['bad"} ?x', "short"]);
+  assert.equal(l.calls.length, 0);
 });
