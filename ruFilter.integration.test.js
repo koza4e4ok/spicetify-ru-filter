@@ -24,6 +24,7 @@ function makeEnv({
   rowTracks = {},
   stored = {},
   gqlTracks = {},
+  syncServer = { lists: {}, fail: false },
 }) {
   const rows = [];
   const menus = [];
@@ -36,6 +37,7 @@ function makeEnv({
     fetch: [],
     mb: [],
     gql: [],
+    sync: [],
   };
   const listeners = {};
   const store = new Map(Object.entries(stored));
@@ -146,6 +148,17 @@ function makeEnv({
       opts.signal?.addEventListener("abort", () =>
         reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
       );
+      if (url.startsWith("https://sync.test/")) {
+        const body = JSON.parse(opts.body);
+        calls.sync.push({ url, headers: opts.headers, body });
+        if (syncServer.fail) return respond({ ok: false, status: 503 });
+        syncServer.lists = core.mergeLists(syncServer.lists, body);
+        return respond({
+          ok: true,
+          status: 200,
+          json: async () => syncServer.lists,
+        });
+      }
       if (url.includes("wikidata")) {
         if (wdHang) return;
         if (wdFail) return respond({ ok: false, status: 503 });
@@ -204,6 +217,7 @@ function makeEnv({
     location: { pathname: "/" },
     setTimeout,
     clearTimeout,
+    setInterval: (fn, ms) => setInterval(fn, ms).unref(),
     AbortController,
     URL,
     Promise,
@@ -522,7 +536,65 @@ const blockedIds = (env) =>
     assert.deepEqual(blockedIds(env), []);
     console.log("Q ok: reset stored as auto");
   }
-  console.log("ALL HARNESS SCENARIOS PASSED");
+  // R: startup sync pulls a block made elsewhere (e.g. from Telegram)
+{
+  const syncServer = {
+    lists: { tg1: { state: "blocked", name: "From Phone", t: 2000 } },
+  };
+  const env = makeEnv({
+    syncServer,
+    stored: {
+      "ru-filter:sync": JSON.stringify({
+        url: "https://sync.test/",
+        token: "s3cret",
+      }),
+    },
+  });
+  await sleep(400);
+  assert.equal(env.calls.sync[0].url, "https://sync.test/lists");
+  assert.equal(env.calls.sync[0].headers.Authorization, "Bearer s3cret");
+  assert.equal(
+    JSON.parse(env.store.get("ru-filter:lists")).tg1.state,
+    "blocked",
+  );
+  await env.play(track("spotify:track:r1", "Song", [["tg1", "From Phone"]]));
+  await sleep(300);
+  assert.equal(env.calls.next, 1, "R: synced block skips");
+  console.log("R ok: block from the server applied");
+}
+// S: a local block reaches the server about 2 s later
+{
+  const syncServer = { lists: {} };
+  const row = {
+    querySelectorAll: () => [
+      { getAttribute: () => "/artist/sf", textContent: "SUPERFRESH" },
+    ],
+    querySelector: () => ({ textContent: "ELLA" }),
+  };
+  const env = makeEnv({
+    syncServer,
+    rowTracks: { tr1: row },
+    stored: {
+      "ru-filter:sync": JSON.stringify({
+        url: "https://sync.test",
+        token: "t",
+      }),
+    },
+  });
+  await sleep(400);
+  await env.clickMenu("Block artist", "spotify:track:tr1");
+  await sleep(2300);
+  assert.equal(syncServer.lists.sf?.state, "blocked");
+  console.log("S ok: local block pushed to the server");
+}
+// T: no sync settings -> no sync requests at all
+{
+  const env = makeEnv({});
+  await sleep(400);
+  assert.equal(env.calls.sync.length, 0);
+  console.log("T ok: sync is off by default");
+}
+console.log("ALL HARNESS SCENARIOS PASSED");
 })().catch((e) => {
   console.error("HARNESS FAILED:", e.message);
   process.exit(1);

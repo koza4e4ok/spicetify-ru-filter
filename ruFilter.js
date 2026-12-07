@@ -222,6 +222,7 @@ if (typeof module === "object" && module.exports) {
       hexToBase62,
       listsFromLegacy,
       listSets,
+      mergeLists,
     } = RuFilterCore;
     const KEY = "ru-filter:";
     const DAY = 24 * 60 * 60 * 1000;
@@ -291,6 +292,7 @@ if (typeof module === "object" && module.exports) {
       lists[id] = { state, name: name || "", t: Date.now() };
       rebuildSets();
       saveLists();
+      syncSoon();
     };
     let cacheSaveTimer = null;
     const saveCacheSoon = () => {
@@ -780,6 +782,52 @@ if (typeof module === "object" && module.exports) {
       subtree: true,
     });
 
+    // ---- List sync with a self-hosted server (optional, see server/ in the repo) ----
+
+    const SYNC_INTERVAL_MS = 5 * 60 * 1000;
+    const SYNC_DEBOUNCE_MS = 2000;
+    const syncConfig = Object.assign({ url: "", token: "" }, load("sync", {}));
+    let syncTimer = null;
+
+    async function syncLists() {
+      if (!syncConfig.url) return undefined;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        const res = await fetch(`${syncConfig.url.replace(/\/+$/, "")}/lists`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${syncConfig.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(lists),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`sync server ${res.status}`);
+        const merged = mergeLists(lists, await res.json());
+        const changed = JSON.stringify(merged) !== JSON.stringify(lists);
+        lists = merged;
+        if (changed) {
+          rebuildSets();
+          save("lists", lists);
+          refreshLists();
+          checkCurrent();
+        }
+        record("List sync");
+        return true;
+      } catch (e) {
+        record("List sync", e);
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function syncSoon() {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(syncLists, SYNC_DEBOUNCE_MS);
+    }
+
     // ---- Right-click menu on tracks and artists ----
 
     const parseUri = (uri) => {
@@ -953,6 +1001,34 @@ if (typeof module === "object" && module.exports) {
           content: `<p><b>Blocked (${blocked.size}):</b> ${list(blocked)}</p><br><p><b>Always allowed (${allowed.size}):</b> ${list(allowed)}</p><br><p>Lookup cache: ${Object.keys(countryCache).length} artists</p><br><p><b>Lookups this session:</b><br>${status}</p>`,
         });
       }),
+      new Spicetify.Menu.Item("Sync lists with server…", false, () => {
+        const form = document.createElement("div");
+        form.innerHTML = `<p>Keeps your blocked and allowed artists in sync with your own Russian Filter server. Leave the address empty to turn sync off.</p><br>
+<label>Server address<br><input id="ru-sync-url" style="width:100%" placeholder="https://my-server.example:8443"></label><br><br>
+<label>Token<br><input id="ru-sync-token" type="password" style="width:100%"></label><br><br>
+<button id="ru-sync-save">Save</button>`;
+        form.querySelector("#ru-sync-url").value = syncConfig.url;
+        form.querySelector("#ru-sync-token").value = syncConfig.token;
+        form.querySelector("#ru-sync-save").onclick = async () => {
+          syncConfig.url = form.querySelector("#ru-sync-url").value.trim();
+          syncConfig.token = form.querySelector("#ru-sync-token").value.trim();
+          save("sync", syncConfig);
+          Spicetify.PopupModal.hide();
+          const ok = await syncLists();
+          Spicetify.showNotification(
+            ok === undefined
+              ? "Russian filter: sync off"
+              : ok
+                ? "Russian filter: lists synced"
+                : "Russian filter: sync failed (see Show lists and status)",
+            ok === false,
+          );
+        };
+        Spicetify.PopupModal.display({
+          title: "Russian filter sync",
+          content: form,
+        });
+      }),
       new Spicetify.Menu.Item("Clear lookup cache", false, () => {
         for (const id of Object.keys(countryCache)) delete countryCache[id];
         save("countries", countryCache);
@@ -963,5 +1039,7 @@ if (typeof module === "object" && module.exports) {
     ]).register();
 
     refreshLists();
+    syncLists();
+    setInterval(syncLists, SYNC_INTERVAL_MS);
   })();
 }
