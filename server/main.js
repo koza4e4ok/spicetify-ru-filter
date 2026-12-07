@@ -1,0 +1,117 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const { loadConfig } = require("./config.js");
+const { createHealth } = require("./health.js");
+const { createListStore } = require("./lists.js");
+const { createLookup } = require("./lookup.js");
+const { createSpotify, AuthRevokedError } = require("./spotify.js");
+const { createSkipper } = require("./skipper.js");
+const { createTelegram } = require("./telegram.js");
+const { createBot } = require("./bot.js");
+const { createSyncServer } = require("./sync.js");
+
+const FAILING_ALERT_MS = 30 * 60 * 1000;
+const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function runLoop({ skipper, bot, health, sleep = realSleep }) {
+  let failures = 0;
+  for (;;) {
+    let delay;
+    try {
+      delay = await skipper.tick();
+      health.record("Spotify");
+      failures = 0;
+    } catch (e) {
+      health.record("Spotify", e);
+      if (e instanceof AuthRevokedError) {
+        bot.alert("auth", `${e.message}, then restart ru-skipper.`);
+        console.error("[ru-skipper]", e.message);
+        return;
+      }
+      delay = e.retryAfterMs || Math.min(60000, 1000 * 2 ** failures++);
+      if (!e.retryAfterMs) console.error("[ru-skipper]", e.message);
+    }
+    await sleep(delay);
+  }
+}
+
+async function main() {
+  const config = loadConfig();
+  fs.mkdirSync(config.stateDir, { recursive: true });
+  const tokenFile = path.join(config.stateDir, "refresh-token");
+  const health = createHealth();
+  const lists = createListStore(path.join(config.stateDir, "lists.json"));
+  const lookup = createLookup({
+    fetch,
+    cacheFile: path.join(config.stateDir, "lookup-cache.json"),
+    health,
+  });
+  const spotify = createSpotify({
+    fetch,
+    clientId: config.clientId,
+    getRefreshToken: () =>
+      fs.existsSync(tokenFile)
+        ? fs.readFileSync(tokenFile, "utf8").trim()
+        : config.initialRefreshToken,
+    saveRefreshToken: (t) => fs.writeFileSync(tokenFile, t, { mode: 0o600 }),
+  });
+  const telegram = createTelegram({
+    fetch,
+    token: config.botToken,
+    chatId: config.chatId,
+  });
+  let bot = null;
+  const skipper = createSkipper({
+    spotify,
+    lookup,
+    lists,
+    dryRun: config.dryRun,
+    notify: {
+      skipped: (x) => bot.skipped(x),
+      alert: (kind, text) => bot.alert(kind, text),
+    },
+  });
+  bot = createBot({ telegram, lists, skipper, spotify, health });
+
+  createSyncServer({
+    lists,
+    token: config.syncToken,
+    onChange: () => skipper.recheck(),
+  }).listen(config.syncPort, "127.0.0.1");
+  telegram.poll((u) => bot.handle(u));
+  setInterval(() => {
+    const failing = health.failingLongerThan(FAILING_ALERT_MS);
+    if (failing.length)
+      bot.alert(
+        "failing",
+        `Failing for over 30 minutes: ${failing.join(", ")}`,
+      );
+  }, 60 * 1000);
+
+  const mode = config.dryRun
+    ? " in dry-run mode (reporting, not skipping)"
+    : "";
+  console.log(`[ru-skipper] started${mode}`);
+  telegram
+    .send(`Russian filter skipper started${mode}.`)
+    .catch((e) => console.error("[telegram]", e.message));
+  for (const signal of ["SIGTERM", "SIGINT"])
+    process.on(signal, () => {
+      try {
+        lookup.flush();
+      } catch (e) {
+        console.error("[ru-skipper]", e.message);
+      }
+      process.exit(0);
+    });
+  await runLoop({ skipper, bot, health });
+}
+
+if (require.main === module) {
+  main().catch((e) => {
+    console.error("[ru-skipper] fatal:", e.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { runLoop };
