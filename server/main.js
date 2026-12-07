@@ -9,9 +9,25 @@ const { createSkipper } = require("./skipper.js");
 const { createTelegram } = require("./telegram.js");
 const { createBot } = require("./bot.js");
 const { createSyncServer } = require("./sync.js");
+const { readJson, writeJsonAtomic } = require("./files.js");
 
 const FAILING_ALERT_MS = 30 * 60 * 1000;
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A rotated token is used only while the configured initial token is
+// unchanged, so a fresh login from auth.js replaces a revoked rotation.
+function createTokenStore(file, initial) {
+  const saved = readJson(file, null);
+  let current =
+    saved?.initial === initial && saved.current ? saved.current : initial;
+  return {
+    get: () => current,
+    save(token) {
+      writeJsonAtomic(file, { initial, current: token });
+      current = token;
+    },
+  };
+}
 
 async function runLoop({ skipper, bot, health, sleep = realSleep }) {
   let failures = 0;
@@ -37,8 +53,11 @@ async function runLoop({ skipper, bot, health, sleep = realSleep }) {
 
 async function main() {
   const config = loadConfig();
-  fs.mkdirSync(config.stateDir, { recursive: true });
-  const tokenFile = path.join(config.stateDir, "refresh-token");
+  fs.mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
+  const tokens = createTokenStore(
+    path.join(config.stateDir, "refresh-token.json"),
+    config.initialRefreshToken,
+  );
   const health = createHealth();
   const lists = createListStore(path.join(config.stateDir, "lists.json"));
   const lookup = createLookup({
@@ -49,11 +68,8 @@ async function main() {
   const spotify = createSpotify({
     fetch,
     clientId: config.clientId,
-    getRefreshToken: () =>
-      fs.existsSync(tokenFile)
-        ? fs.readFileSync(tokenFile, "utf8").trim()
-        : config.initialRefreshToken,
-    saveRefreshToken: (t) => fs.writeFileSync(tokenFile, t, { mode: 0o600 }),
+    getRefreshToken: tokens.get,
+    saveRefreshToken: tokens.save,
   });
   const telegram = createTelegram({
     fetch,
@@ -77,7 +93,12 @@ async function main() {
     lists,
     token: config.syncToken,
     onChange: () => skipper.recheck(),
-  }).listen(config.syncPort, "127.0.0.1");
+  })
+    .on("error", (e) => {
+      console.error("[sync] can't listen:", e.message);
+      process.exit(1);
+    })
+    .listen(config.syncPort, "127.0.0.1");
   telegram.poll((u) => bot.handle(u));
   setInterval(() => {
     const failing = health.failingLongerThan(FAILING_ALERT_MS);
@@ -114,4 +135,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runLoop };
+module.exports = { runLoop, createTokenStore };

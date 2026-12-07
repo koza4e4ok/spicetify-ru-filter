@@ -34,25 +34,33 @@ const authorizeUrl = `https://accounts.spotify.com/authorize?${new URLSearchPara
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, REDIRECT);
   if (url.pathname !== "/callback") return res.writeHead(404).end();
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
   const code = url.searchParams.get("code");
   if (url.searchParams.get("state") !== state || !code) {
-    res.end(
-      `Login failed: ${url.searchParams.get("error") || "state mismatch"}`,
+    res.end("Login failed. See the terminal.");
+    console.error(
+      "Login failed:",
+      url.searchParams.get("error") || "state mismatch",
     );
     return;
   }
-  const tokenRes = await fetch("https://accounts.spotify.com/api/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: REDIRECT,
-      client_id: clientId,
-      code_verifier: verifier,
-    }),
-  });
-  const body = await tokenRes.json();
+  let body;
+  try {
+    const tokenRes = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: REDIRECT,
+        client_id: clientId,
+        code_verifier: verifier,
+      }),
+    });
+    body = await tokenRes.json();
+  } catch (e) {
+    body = { error: e.message };
+  }
   if (!body.refresh_token) {
     res.end("Token exchange failed. See the terminal.");
     console.error("Token exchange failed:", body.error, body.error_description);
