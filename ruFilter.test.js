@@ -8,6 +8,9 @@ const {
   isRussianByCountries,
   idFromUri,
   evaluateTrack,
+  mergeLists,
+  listsFromLegacy,
+  listSets,
 } = require("./ruFilter.js");
 
 test("textVerdict flags Russian-only letters", () => {
@@ -224,4 +227,36 @@ test("base62ToHex / hexToBase62 round-trip Spotify ids", () => {
   }
   assert.equal(base62ToHex("0000000000000000000001"), "0".repeat(31) + "1");
   assert.equal(hexToBase62("0".repeat(31) + "1"), "0000000000000000000001");
+});
+
+test("mergeLists keeps the newer change per artist", () => {
+  const a = {
+    x: { state: "blocked", name: "X", t: 5 },
+    y: { state: "allowed", name: "Y", t: 9 },
+  };
+  const b = {
+    x: { state: "auto", name: "X", t: 7 },
+    y: { state: "blocked", name: "Y", t: 3 },
+    z: { state: "blocked", name: "Z", t: 1 },
+  };
+  assert.deepEqual(mergeLists(a, b), { x: b.x, y: a.y, z: b.z });
+  assert.deepEqual(mergeLists(a, {}), a);
+  assert.deepEqual(mergeLists(a, { x: { ...b.x, t: 5 } }).x, a.x);
+});
+
+test("listsFromLegacy converts old arrays with t = 0", () => {
+  assert.deepEqual(listsFromLegacy(["b1"], ["a1"], { b1: "Band" }), {
+    b1: { state: "blocked", name: "Band", t: 0 },
+    a1: { state: "allowed", name: "", t: 0 },
+  });
+});
+
+test("listSets ignores auto entries", () => {
+  const { blocked, allowed } = listSets({
+    b: { state: "blocked", name: "", t: 1 },
+    a: { state: "allowed", name: "", t: 1 },
+    r: { state: "auto", name: "", t: 2 },
+  });
+  assert.deepEqual([...blocked], ["b"]);
+  assert.deepEqual([...allowed], ["a"]);
 });

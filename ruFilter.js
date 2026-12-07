@@ -158,6 +158,34 @@ const RuFilterCore = (() => {
     return pending ? { verdict: "pending" } : { verdict: "allowed" };
   }
 
+  // lists: { [artistId]: { state: "blocked" | "allowed" | "auto", name, t } }
+  // The newer change per artist wins; on a tie the first map's entry stays.
+  function mergeLists(a, b) {
+    const out = { ...a };
+    for (const [id, entry] of Object.entries(b || {}))
+      if (!out[id] || entry.t > out[id].t) out[id] = entry;
+    return out;
+  }
+
+  function listsFromLegacy(blocked, allowed, names) {
+    const lists = {};
+    for (const id of blocked || [])
+      lists[id] = { state: "blocked", name: names?.[id] || "", t: 0 };
+    for (const id of allowed || [])
+      lists[id] = { state: "allowed", name: names?.[id] || "", t: 0 };
+    return lists;
+  }
+
+  function listSets(lists) {
+    const blocked = new Set();
+    const allowed = new Set();
+    for (const [id, entry] of Object.entries(lists || {})) {
+      if (entry.state === "blocked") blocked.add(id);
+      else if (entry.state === "allowed") allowed.add(id);
+    }
+    return { blocked, allowed };
+  }
+
   return {
     textVerdict,
     genreCodes,
@@ -166,6 +194,9 @@ const RuFilterCore = (() => {
     base62ToHex,
     hexToBase62,
     evaluateTrack,
+    mergeLists,
+    listsFromLegacy,
+    listSets,
   };
 })();
 
