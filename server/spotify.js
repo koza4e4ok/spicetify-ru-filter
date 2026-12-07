@@ -92,6 +92,10 @@ function createSpotify({
         `Spotify ${method} ${path.split("?")[0]} ${res.status}`,
       );
     }
+    if (!(res.headers.get("content-type") || "").includes("json")) {
+      await res.body?.cancel();
+      return null;
+    }
     const text = await res.text();
     return text ? JSON.parse(text) : null;
   }

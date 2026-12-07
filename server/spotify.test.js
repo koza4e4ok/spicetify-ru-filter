@@ -9,7 +9,7 @@ const {
 const json = (status, body, headers = {}) =>
   new Response(body === null ? null : JSON.stringify(body), {
     status,
-    headers,
+    headers: { "Content-Type": "application/json", ...headers },
   });
 
 function make(routes) {
@@ -64,6 +64,21 @@ test("204 means nothing is playing", async () => {
     ["currently-playing", () => json(204, null)],
   ]);
   assert.equal(await spotify.current(), null);
+});
+
+test("a plain-text body (POST /me/player/next) isn't parsed as JSON", async () => {
+  const { spotify } = make([
+    TOKEN,
+    [
+      "/me/player/next",
+      () =>
+        new Response("TkzNbyZqZk", {
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+        }),
+    ],
+  ]);
+  assert.equal(await spotify.next(), null);
 });
 
 test("401 refreshes the token and retries once", async () => {
