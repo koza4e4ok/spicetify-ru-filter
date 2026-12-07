@@ -55,7 +55,7 @@ Open **Marketplace** in Spotify, go to **Extensions** and search for **Russian F
   - turn the Spotify genre check on or off;
   - turn title and name detection on or off;
   - turn skip notifications on or off;
-  - see your blocked and allowed artists;
+  - see your blocked and allowed artists, and how each lookup source is doing this session (useful when something isn't caught);
   - clear the lookup cache.
 
 Hover over a dimmed track to see why it was flagged.

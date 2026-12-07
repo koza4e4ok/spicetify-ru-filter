@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 const SRC = fs.readFileSync(path.join(__dirname, "ruFilter.js"), "utf8");
+const core = require("./ruFilter.js");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function makeEnv({
@@ -17,8 +18,13 @@ function makeEnv({
   wdFail = false,
   wdHang = false,
   wdDelay = 0,
+  webApiError = false,
+  metaGenres = {},
+  metaTracks = {},
+  rowTracks = {},
 }) {
   const rows = [];
+  const menus = [];
   const observers = [];
   const calls = { next: 0, pause: 0, notes: [], cosmos: [], fetch: [], mb: [] };
   const listeners = {};
@@ -34,7 +40,9 @@ function makeEnv({
     constructor(...a) {
       this.args = a;
     }
-    register() {}
+    register() {
+      menus.push(this);
+    }
   }
   const Spicetify = {
     Player: {
@@ -55,6 +63,24 @@ function makeEnv({
     CosmosAsync: {
       get: async (url) => {
         calls.cosmos.push(url);
+        if (webApiError && url.includes("api.spotify.com"))
+          return { error: { status: 429, message: "API rate limit exceeded" } };
+        const meta = url.match(/metadata\/4\/(artist|track)\/([0-9a-f]{32})/);
+        if (meta) {
+          const id = core.hexToBase62(meta[2]);
+          if (meta[1] === "artist")
+            return id in metaGenres
+              ? { name: id, genre: metaGenres[id] }
+              : { name: id };
+          const artists = metaTracks[id];
+          if (!artists) return { code: 404 };
+          return {
+            artist: artists.map(([aid, name]) => ({
+              gid: core.base62ToHex(aid),
+              name,
+            })),
+          };
+        }
         if (genresFail) throw new Error("cosmos down");
         const batch = url.match(/\/v1\/artists\?ids=(.+)$/);
         if (batch) {
@@ -118,6 +144,11 @@ function makeEnv({
     head: { appendChild() {} },
     body: {},
     title: "",
+    querySelector: (sel) => {
+      const t = sel.match(/\/track\/([A-Za-z0-9]+)"\]$/);
+      if (t && rowTracks[t[1]]) return { closest: () => rowTracks[t[1]] };
+      return null;
+    },
     querySelectorAll: (sel) =>
       sel === ".main-trackList-trackListRow" ? rows : [],
   };
@@ -151,12 +182,19 @@ function makeEnv({
     Spicetify.Player.data.item = item;
     (listeners.songchange || []).forEach((cb) => cb());
   };
+  const clickMenu = async (label, uri) => {
+    const item = menus
+      .flatMap((m) => [...m.args[1]])
+      .find((i) => i.args[0] === label);
+    await item.args[1]([uri]);
+  };
   return {
     calls,
     play,
     store,
     Spicetify,
     rows,
+    clickMenu,
     mutate: () => observers.forEach((cb) => cb()),
   };
 }
@@ -318,6 +356,69 @@ const track = (uri, title, artists) => ({
     console.log(
       `J ok: row dimmed ${Date.now() - t0}ms after load, Wikidata still hanging (${row.title})`,
     );
+  }
+  // K: Web API answers with an error object (rate limit) -> genres come from Spotify metadata
+  {
+    const env = makeEnv({
+      webApiError: true,
+      metaGenres: { "3SupErFr3shArt1st00001": ["russian pop"] },
+    });
+    await sleep(400);
+    await env.play(
+      track("spotify:track:t9", "ELLA", [
+        ["3SupErFr3shArt1st00001", "SUPERFRESH"],
+      ]),
+    );
+    const t0 = Date.now();
+    while (!env.calls.next && Date.now() - t0 < 6000) await sleep(100);
+    assert.equal(env.calls.next, 1, "K: should skip using metadata genres");
+    console.log(
+      `K ok: Web API rate-limited, skipped via metadata after ${Date.now() - t0}ms`,
+    );
+  }
+  // L: Block artist on a non-playing track while the Web API errors -> artist read from the row
+  {
+    const row = {
+      querySelectorAll: () => [
+        { getAttribute: () => "/artist/sf", textContent: "SUPERFRESH" },
+      ],
+      querySelector: () => ({ textContent: "ELLA" }),
+    };
+    const env = makeEnv({ webApiError: true, rowTracks: { tr1: row } });
+    await sleep(400);
+    await env.clickMenu("Block artist", "spotify:track:tr1");
+    assert.deepEqual(JSON.parse(env.store.get("ru-filter:blocked")), ["sf"]);
+    assert.equal(env.calls.notes.at(-1), "Blocked SUPERFRESH");
+    console.log("L ok: blocked from the clicked row:", env.calls.notes.at(-1));
+  }
+  // M: same, but no row on screen -> artist read from Spotify metadata
+  {
+    const env = makeEnv({
+      webApiError: true,
+      metaTracks: {
+        "5TrackELLAxXOLOD000002": [
+          ["3SupErFr3shArt1st00001", "SUPERFRESH"],
+          ["4E11aArt1st00000000002", "ELLA"],
+        ],
+      },
+    });
+    await sleep(400);
+    await env.clickMenu("Block artist", "spotify:track:5TrackELLAxXOLOD000002");
+    assert.deepEqual(JSON.parse(env.store.get("ru-filter:blocked")), [
+      "3SupErFr3shArt1st00001",
+    ]);
+    console.log("M ok: blocked via metadata:", env.calls.notes.at(-1));
+  }
+  // N: nothing works -> notification explains why
+  {
+    const env = makeEnv({ webApiError: true });
+    await sleep(400);
+    await env.clickMenu("Block artist", "spotify:track:tr3");
+    assert.match(
+      env.calls.notes.at(-1),
+      /couldn't read this track's artist \(.*404.*429 API rate limit exceeded\)/,
+    );
+    console.log("N ok:", env.calls.notes.at(-1));
   }
   console.log("ALL HARNESS SCENARIOS PASSED");
 })().catch((e) => {

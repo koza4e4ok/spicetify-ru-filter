@@ -78,6 +78,25 @@ const RuFilterCore = (() => {
     return ru && !ua;
   }
 
+  const BASE62 =
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+  function base62ToHex(id) {
+    let n = 0n;
+    for (const ch of id) n = n * 62n + BigInt(BASE62.indexOf(ch));
+    return n.toString(16).padStart(32, "0");
+  }
+
+  function hexToBase62(hex) {
+    let n = BigInt("0x" + hex);
+    let out = "";
+    while (n > 0n) {
+      out = BASE62[Number(n % 62n)] + out;
+      n /= 62n;
+    }
+    return out.padStart(22, "0");
+  }
+
   function idFromUri(uri) {
     if (typeof uri !== "string") return null;
     const m =
@@ -144,6 +163,8 @@ const RuFilterCore = (() => {
     genreCodes,
     isRussianByCountries,
     idFromUri,
+    base62ToHex,
+    hexToBase62,
     evaluateTrack,
   };
 })();
@@ -162,7 +183,8 @@ if (typeof module === "object" && module.exports) {
       await new Promise((r) => setTimeout(r, 300));
     }
 
-    const { evaluateTrack, idFromUri, genreCodes } = RuFilterCore;
+    const { evaluateTrack, idFromUri, genreCodes, base62ToHex, hexToBase62 } =
+      RuFilterCore;
     const KEY = "ru-filter:";
     const DAY = 24 * 60 * 60 * 1000;
     const FOUND_TTL = 180 * DAY;
@@ -283,6 +305,31 @@ if (typeof module === "object" && module.exports) {
       }
     }
 
+    // Per-source success/failure counters, shown in the status popup.
+    const health = {};
+    function record(source, error) {
+      const h = (health[source] ||= { ok: 0, failed: 0, lastError: "" });
+      if (error) {
+        h.failed++;
+        h.lastError = String(error?.message || error).slice(0, 160);
+      } else h.ok++;
+    }
+
+    // CosmosAsync often resolves with { error } or { code } instead of throwing.
+    async function cosmosGet(url) {
+      const res = await Spicetify.CosmosAsync.get(url);
+      if (!res || res.error || res.code) {
+        const err = res?.error;
+        const status = err?.status || res?.code || "";
+        const message = err?.message || res?.message || "empty response";
+        throw new Error(`${new URL(url).host} ${status} ${message}`.trim());
+      }
+      return res;
+    }
+
+    const metadataUrl = (type, id) =>
+      `https://spclient.wg.spotify.com/metadata/4/${type}/${base62ToHex(id)}?market=from_token`;
+
     async function wikidataBatch(ids) {
       const values = ids.map((id) => `"${id}"`).join(" ");
       const query = `SELECT ?sid ?c WHERE { VALUES ?sid { ${values} } ?item wdt:P1902 ?sid. OPTIONAL { ?item wdt:P27|wdt:P495 ?c } }`;
@@ -305,22 +352,38 @@ if (typeof module === "object" && module.exports) {
     async function spotifyGenres(ids, priorityIds) {
       const found = new Map();
       try {
-        const res = await Spicetify.CosmosAsync.get(
+        const res = await cosmosGet(
           `https://api.spotify.com/v1/artists?ids=${ids.join(",")}`,
         );
-        if (!Array.isArray(res?.artists))
-          throw new Error("Spotify artists: unexpected response");
-        for (const a of res.artists) if (a?.id) found.set(a.id, a.genres || []);
+        if (!Array.isArray(res.artists))
+          throw new Error("api.spotify.com unexpected response");
+        for (const a of res.artists)
+          if (a?.id && Array.isArray(a.genres)) found.set(a.id, a.genres);
+        record("Spotify genres (Web API)");
         return found;
       } catch (e) {
+        record("Spotify genres (Web API)", e);
         if (!priorityIds.length) throw e;
-        console.warn("[ru-filter] batch genres failed, trying one by one", e);
       }
       for (const id of priorityIds.slice(0, 5)) {
-        const a = await Spicetify.CosmosAsync.get(
-          `https://api.spotify.com/v1/artists/${id}`,
-        );
-        if (a?.id) found.set(a.id, a.genres || []);
+        try {
+          const meta = await cosmosGet(metadataUrl("artist", id));
+          if (!Array.isArray(meta.genre))
+            throw new Error("metadata has no genre field");
+          found.set(id, meta.genre);
+          record("Spotify genres (metadata)");
+          continue;
+        } catch (e) {
+          record("Spotify genres (metadata)", e);
+        }
+        try {
+          const a = await cosmosGet(`https://api.spotify.com/v1/artists/${id}`);
+          if (!Array.isArray(a.genres)) throw new Error("no genres field");
+          found.set(id, a.genres);
+          record("Spotify genres (Web API, single)");
+        } catch (e) {
+          record("Spotify genres (Web API, single)", e);
+        }
       }
       return found;
     }
@@ -343,8 +406,9 @@ if (typeof module === "object" && module.exports) {
         const { id } = mbQueue.splice(urgent >= 0 ? urgent : 0, 1)[0];
         try {
           setEntry(id, { c: await musicbrainzLookup(id) });
+          record("MusicBrainz");
         } catch (e) {
-          console.warn("[ru-filter]", e);
+          record("MusicBrainz", e);
           failedUntil.set(id, Date.now() + RETRY_AFTER_MS);
         }
         finishJob(id);
@@ -369,7 +433,7 @@ if (typeof module === "object" && module.exports) {
           )
             .then((found) => {
               for (const id of gIds) {
-                if (!found.has(id) && found.size < gIds.length) continue;
+                if (!found.has(id)) continue;
                 setEntry(id, { g: genreCodes(found.get(id)) });
                 okG.add(id);
               }
@@ -380,6 +444,7 @@ if (typeof module === "object" && module.exports) {
       const countryDone = cIds.length
         ? wikidataBatch(cIds)
             .then((found) => {
+              record("Wikidata");
               for (const id of cIds) {
                 okC.add(id);
                 const codes = found.get(id) || [];
@@ -387,7 +452,7 @@ if (typeof module === "object" && module.exports) {
                 else emptyC.add(id);
               }
             })
-            .catch((e) => console.warn("[ru-filter]", e))
+            .catch((e) => record("Wikidata", e))
         : Promise.resolve();
 
       await Promise.all([genresDone, countryDone]);
@@ -630,33 +695,70 @@ if (typeof module === "object" && module.exports) {
       return m ? { type: m[1], id: m[2] } : null;
     };
 
+    // Cheapest first: the row that was right-clicked, the player and queue, then network.
+    async function artistsOfTrack(trackId) {
+      const uri = `spotify:track:${trackId}`;
+      const link = document.querySelector(`a[href$="/track/${trackId}"]`);
+      const row = link?.closest('.main-trackList-trackListRow, [role="row"]');
+      if (row) {
+        const t = trackFromRow(row);
+        if (t.artists[0]?.id) return t.artists;
+      }
+      const items = [
+        Spicetify.Player.data?.item,
+        ...(Spicetify.Queue?.nextTracks || []).map((t) => t.contextTrack || t),
+      ];
+      for (const item of items) {
+        const t = trackFromItem(item);
+        if (t?.uri === uri && t.artists[0]?.id) return t.artists;
+      }
+      const errors = [];
+      try {
+        const meta = await cosmosGet(metadataUrl("track", trackId));
+        const artists = (meta.artist || []).map((a) => ({
+          id: hexToBase62(a.gid),
+          name: a.name,
+        }));
+        if (!artists.length) throw new Error("metadata has no artists");
+        record("Track info (metadata)");
+        return artists;
+      } catch (e) {
+        record("Track info (metadata)", e);
+        errors.push(e.message);
+      }
+      try {
+        const data = await cosmosGet(
+          `https://api.spotify.com/v1/tracks/${trackId}`,
+        );
+        const artists = (data.artists || []).map((a) => ({
+          id: a.id,
+          name: a.name,
+        }));
+        if (!artists.length) throw new Error("Web API has no artists");
+        record("Track info (Web API)");
+        return artists;
+      } catch (e) {
+        record("Track info (Web API)", e);
+        errors.push(e.message);
+      }
+      throw new Error(errors.join("; "));
+    }
+
     async function primaryArtistOf(uri) {
       const parsed = parseUri(uri);
       if (parsed.type === "artist") {
         const id = parsed.id;
-        let name = artistNames[id];
+        let name =
+          artistNames[id] ||
+          document.querySelector(`a[href$="/artist/${id}"]`)?.textContent;
         if (!name) {
           try {
-            name = (
-              await Spicetify.CosmosAsync.get(
-                `https://api.spotify.com/v1/artists/${id}`,
-              )
-            ).name;
-          } catch {
-            name = id;
-          }
+            name = (await cosmosGet(metadataUrl("artist", id))).name;
+          } catch {}
         }
-        return { id, name };
+        return { id, name: name || id };
       }
-      const playing = trackFromItem(Spicetify.Player.data?.item);
-      if (playing?.uri === uri && playing.artists[0]?.id) {
-        return playing.artists[0];
-      }
-      const data = await Spicetify.CosmosAsync.get(
-        `https://api.spotify.com/v1/tracks/${parsed.id}`,
-      );
-      const a = data.artists[0];
-      return { id: a.id, name: a.name };
+      return (await artistsOfTrack(parsed.id))[0];
     }
 
     const isTrackOrArtist = (uris) => uris.length === 1 && !!parseUri(uris[0]);
@@ -674,7 +776,7 @@ if (typeof module === "object" && module.exports) {
         } catch (e) {
           console.error("[ru-filter]", e);
           Spicetify.showNotification(
-            "Russian filter: couldn't read this track's artist.",
+            `Russian filter: couldn't read this track's artist (${e.message})`,
             true,
           );
         }
@@ -736,15 +838,22 @@ if (typeof module === "object" && module.exports) {
       toggle("Use Spotify genre tags", "useGenres"),
       toggle("Detect Russian titles and names", "useText"),
       toggle("Notify when skipping", "notify"),
-      new Spicetify.Menu.Item("Show blocked / allowed artists", false, () => {
+      new Spicetify.Menu.Item("Show lists and status", false, () => {
         const escape = (s) =>
           String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
         const list = (set) =>
           [...set].map((id) => escape(artistNames[id] || id)).join(", ") ||
           "none";
+        const status =
+          Object.entries(health)
+            .map(
+              ([source, h]) =>
+                `${escape(source)}: ${h.ok} ok, ${h.failed} failed${h.lastError ? ` (last error: ${escape(h.lastError)})` : ""}`,
+            )
+            .join("<br>") || "none yet";
         Spicetify.PopupModal.display({
           title: "Russian filter",
-          content: `<p><b>Blocked (${blocked.size}):</b> ${list(blocked)}</p><br><p><b>Always allowed (${allowed.size}):</b> ${list(allowed)}</p><br><p>Lookup cache: ${Object.keys(countryCache).length} artists</p>`,
+          content: `<p><b>Blocked (${blocked.size}):</b> ${list(blocked)}</p><br><p><b>Always allowed (${allowed.size}):</b> ${list(allowed)}</p><br><p>Lookup cache: ${Object.keys(countryCache).length} artists</p><br><p><b>Lookups this session:</b><br>${status}</p>`,
         });
       }),
       new Spicetify.Menu.Item("Clear lookup cache", false, () => {
