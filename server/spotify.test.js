@@ -1,0 +1,97 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  createSpotify,
+  SpotifyError,
+  AuthRevokedError,
+} = require("./spotify.js");
+
+const json = (status, body, headers = {}) =>
+  new Response(body === null ? null : JSON.stringify(body), {
+    status,
+    headers,
+  });
+
+function make(routes) {
+  const calls = [];
+  const saved = [];
+  const fetch = async (url, opts = {}) => {
+    calls.push({ url, opts });
+    const handler = routes.find(([pattern]) => url.includes(pattern));
+    if (!handler) throw new Error("unexpected " + url);
+    return handler[1](
+      opts,
+      calls.filter((c) => c.url.includes(handler[0])).length,
+    );
+  };
+  const spotify = createSpotify({
+    fetch,
+    clientId: "cid",
+    getRefreshToken: () => saved.at(-1) || "r0",
+    saveRefreshToken: (t) => saved.push(t),
+  });
+  return { spotify, calls, saved };
+}
+
+const TOKEN = [
+  "accounts.spotify.com",
+  () =>
+    json(200, { access_token: "a1", expires_in: 3600, refresh_token: "r1" }),
+];
+
+test("refreshes once, reuses the token and saves a rotated refresh token", async () => {
+  const { spotify, calls, saved } = make([
+    TOKEN,
+    [
+      "/me/player/currently-playing",
+      () => json(200, { is_playing: true, item: { uri: "spotify:track:x" } }),
+    ],
+  ]);
+  assert.deepEqual(await spotify.current(), {
+    playing: true,
+    item: { uri: "spotify:track:x" },
+  });
+  await spotify.current();
+  assert.equal(calls.filter((c) => c.url.includes("accounts")).length, 1);
+  assert.deepEqual(saved, ["r1"]);
+  assert.match(String(calls[0].opts.body), /client_id=cid/);
+  assert.equal(calls[1].opts.headers.Authorization, "Bearer a1");
+});
+
+test("204 means nothing is playing", async () => {
+  const { spotify } = make([
+    TOKEN,
+    ["currently-playing", () => json(204, null)],
+  ]);
+  assert.equal(await spotify.current(), null);
+});
+
+test("401 refreshes the token and retries once", async () => {
+  const { spotify, calls } = make([
+    TOKEN,
+    [
+      "/me/player/next",
+      (_, n) => (n === 1 ? json(401, { error: {} }) : json(204, null)),
+    ],
+  ]);
+  await spotify.next();
+  assert.equal(calls.filter((c) => c.url.includes("accounts")).length, 2);
+});
+
+test("429 throws SpotifyError with Retry-After in ms", async () => {
+  const { spotify } = make([
+    TOKEN,
+    ["/me/player/queue", () => json(429, {}, { "Retry-After": "7" })],
+  ]);
+  await assert.rejects(
+    spotify.queue(),
+    (e) => e instanceof SpotifyError && e.retryAfterMs === 7000,
+  );
+});
+
+test("invalid_grant throws AuthRevokedError", async () => {
+  const { spotify } = make([
+    ["accounts.spotify.com", () => json(400, { error: "invalid_grant" })],
+  ]);
+  await assert.rejects(spotify.current(), AuthRevokedError);
+});
