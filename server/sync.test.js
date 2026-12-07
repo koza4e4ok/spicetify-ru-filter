@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { createSyncServer, SPOTIFY_ORIGIN } = require("./sync.js");
 const { createListStore } = require("./lists.js");
+const http = require("node:http");
 
 const A = "3SupErFr3shArt1st00001";
 
@@ -18,6 +19,7 @@ async function start() {
     lists,
     token: "secret",
     onChange: () => changes++,
+    log: () => {},
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -79,5 +81,69 @@ test("invalid JSON is rejected", async () => {
     body: "{",
   });
   assert.equal(res.status, 400);
+  s.server.close();
+});
+
+function raw(base, { method = "GET", path: p = "/lists", headers = {}, body }) {
+  const { port } = new URL(base);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port, method, path: p, headers },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res));
+      },
+    );
+    req.on("error", reject);
+    if (body) for (const chunk of body) req.write(chunk);
+    req.end();
+  });
+}
+
+test("refuses to start without a token", () => {
+  for (const token of [undefined, ""])
+    assert.throws(() => createSyncServer({ lists: {}, token }));
+});
+
+test("a malformed request path gets 400 instead of crashing", async () => {
+  const s = await start();
+  assert.equal((await raw(s.base, { path: "//" })).statusCode, 400);
+  assert.equal((await fetch(`${s.base}/lists`, { headers: auth })).status, 200);
+  s.server.close();
+});
+
+test("bodies over 1 MB get a 413 the client can read", async () => {
+  const s = await start();
+  const big = "x".repeat(1024 * 1024 + 1);
+  const res = await fetch(`${s.base}/lists`, {
+    method: "POST",
+    headers: { ...auth, Origin: SPOTIFY_ORIGIN },
+    body: big,
+  });
+  assert.equal(res.status, 413);
+  assert.equal(res.headers.get("access-control-allow-origin"), SPOTIFY_ORIGIN);
+  const chunk = Buffer.alloc(256 * 1024, 120);
+  const streamed = await raw(s.base, {
+    method: "POST",
+    headers: auth,
+    body: Array(5).fill(chunk),
+  });
+  assert.equal(streamed.statusCode, 413);
+  assert.equal((await fetch(`${s.base}/lists`, { headers: auth })).status, 200);
+  s.server.close();
+});
+
+test("a failed save answers 500 and keeps serving", async () => {
+  const s = await start();
+  s.lists.merge = () => {
+    throw new Error("ENOSPC");
+  };
+  const res = await fetch(`${s.base}/lists`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({}),
+  });
+  assert.equal(res.status, 500);
+  assert.equal((await fetch(`${s.base}/lists`, { headers: auth })).status, 200);
   s.server.close();
 });

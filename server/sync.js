@@ -3,8 +3,11 @@ const crypto = require("node:crypto");
 
 const SPOTIFY_ORIGIN = "https://xpui.app.spotify.com";
 const MAX_BODY = 1024 * 1024;
+const DRAIN_MAX = 8 * MAX_BODY;
 
-function createSyncServer({ lists, token, onChange }) {
+function createSyncServer({ lists, token, onChange, log = console.error }) {
+  if (typeof token !== "string" || !token)
+    throw new Error("createSyncServer needs a sync token");
   const expected = Buffer.from(`Bearer ${token}`);
   const authorized = (req) => {
     const got = Buffer.from(req.headers.authorization || "");
@@ -14,6 +17,15 @@ function createSyncServer({ lists, token, onChange }) {
   };
 
   return http.createServer((req, res) => {
+    try {
+      handle(req, res);
+    } catch (e) {
+      log("sync:", e);
+      if (!res.headersSent) res.writeHead(500).end();
+    }
+  });
+
+  function handle(req, res) {
     const cors =
       req.headers.origin === SPOTIFY_ORIGIN
         ? {
@@ -32,7 +44,12 @@ function createSyncServer({ lists, token, onChange }) {
       res.end(body === undefined ? undefined : JSON.stringify(body));
     };
 
-    const { pathname } = new URL(req.url, "http://localhost");
+    let pathname;
+    try {
+      ({ pathname } = new URL(req.url, "http://localhost"));
+    } catch {
+      return reply(400, { error: "bad request" });
+    }
     if (req.method === "OPTIONS") return reply(204);
     if (pathname !== "/lists") return reply(404, { error: "not found" });
     if (!authorized(req)) return reply(401, { error: "unauthorized" });
@@ -44,22 +61,26 @@ function createSyncServer({ lists, token, onChange }) {
     let size = 0;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY) {
-        reply(413, { error: "too large" });
-        req.destroy();
-      } else chunks.push(chunk);
+      if (size > DRAIN_MAX) req.destroy();
+      else if (size <= MAX_BODY) chunks.push(chunk);
     });
     req.on("end", () => {
+      if (size > MAX_BODY) return reply(413, { error: "too large" });
       let incoming;
       try {
         incoming = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         return reply(400, { error: "invalid JSON" });
       }
-      if (lists.merge(incoming)) onChange?.();
+      try {
+        if (lists.merge(incoming)) onChange?.();
+      } catch (e) {
+        log("sync: saving lists failed:", e);
+        return reply(500, { error: "could not save lists" });
+      }
       reply(200, lists.all());
     });
-  });
+  }
 }
 
 module.exports = { createSyncServer, SPOTIFY_ORIGIN };
