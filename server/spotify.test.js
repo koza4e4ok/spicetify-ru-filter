@@ -119,3 +119,32 @@ test("429 with Retry-After 0 still backs off", async () => {
     (e) => e instanceof SpotifyError && e.retryAfterMs === 5000,
   );
 });
+
+test("a failing refresh-token save doesn't fail the request", async () => {
+  const used = [];
+  const fetch = async (url, opts = {}) => {
+    if (url.includes("accounts")) {
+      used.push(String(opts.body));
+      return json(200, {
+        access_token: "a1",
+        expires_in: 30,
+        refresh_token: "r1",
+      });
+    }
+    return json(200, { is_playing: true, item: null });
+  };
+  let current = "r0";
+  const spotify = createSpotify({
+    fetch,
+    clientId: "cid",
+    getRefreshToken: () => current,
+    saveRefreshToken: (t) => {
+      current = t;
+      throw new Error("disk full");
+    },
+  });
+  assert.deepEqual(await spotify.current(), { playing: true, item: null });
+  await spotify.current();
+  assert.match(used[0], /refresh_token=r0/);
+  assert.match(used[1], /refresh_token=r1/);
+});

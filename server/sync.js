@@ -50,7 +50,14 @@ function createSyncServer({ lists, token, onChange, log = console.error }) {
     } catch {
       return reply(400, { error: "bad request" });
     }
-    if (req.method === "OPTIONS") return reply(204);
+    if (req.method === "OPTIONS") {
+      if (
+        cors["Access-Control-Allow-Origin"] &&
+        req.headers["access-control-request-private-network"] === "true"
+      )
+        cors["Access-Control-Allow-Private-Network"] = "true";
+      return reply(204);
+    }
     if (pathname !== "/lists") return reply(404, { error: "not found" });
     if (!authorized(req)) return reply(401, { error: "unauthorized" });
     if (req.method === "GET") return reply(200, lists.all());

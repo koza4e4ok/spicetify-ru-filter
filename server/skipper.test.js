@@ -82,7 +82,7 @@ test("doesn't skip when the track changed before the skip", async () => {
   assert.equal(calls.next, 0);
 });
 
-test("pauses after 15 skips in 20 seconds", async () => {
+test("pauses after 15 skips in a row", async () => {
   const currents = [];
   for (let i = 0; i < 16; i++) {
     const it = item(`r${i}`, "Song", [["ru1", "Star"]]);
@@ -181,22 +181,32 @@ test("doesn't skip when playback was paused before the skip", async () => {
   assert.equal(calls.next, 0);
 });
 
-test("skips spread over more than 20 seconds don't trip the loop guard", async () => {
-  let t = 0;
+test("a kept track resets the skip streak", async () => {
   const currents = [];
-  for (let i = 0; i < 20; i++) {
-    const it = item(`s${i}`, "Hit", [["ru1", "Star"]]);
+  const ids = [];
+  for (let i = 0; i < 31; i++) {
+    const kept = i === 10;
+    ids.push(kept ? "ok" : "ru1");
+    const it = item(`s${i}`, "Hit", [[kept ? "ok" : "ru1", "Star"]]);
     currents.push(playing(it), playing(it));
   }
   const { skipper, calls } = setup({
-    countries: { ru1: ["RU"] },
+    countries: { ru1: ["RU"], ok: ["US"] },
     currents,
-    now: () => t,
   });
-  for (let i = 0; i < 20; i++) {
-    t += 2000;
-    await skipper.tick();
+  for (let i = 0; i < 31; i++) await skipper.tick();
+  assert.equal(calls.next, 28);
+  assert.equal(calls.pause, 1);
+});
+
+test("after the pause the streak starts fresh", async () => {
+  const currents = [];
+  for (let i = 0; i < 18; i++) {
+    const it = item(`p${i}`, "Hit", [["ru1", "Star"]]);
+    currents.push(playing(it), playing(it));
   }
-  assert.equal(calls.pause, 0);
-  assert.equal(calls.next, 20);
+  const { skipper, calls } = setup({ countries: { ru1: ["RU"] }, currents });
+  for (let i = 0; i < 18; i++) await skipper.tick();
+  assert.equal(calls.pause, 1);
+  assert.equal(calls.next, 17);
 });

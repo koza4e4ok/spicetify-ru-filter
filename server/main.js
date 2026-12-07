@@ -11,20 +11,34 @@ const { createBot } = require("./bot.js");
 const { createSyncServer } = require("./sync.js");
 const { readJson, writeJsonAtomic } = require("./files.js");
 
+const MAX_DELAY_MS = 6 * 60 * 60 * 1000;
 const FAILING_ALERT_MS = 30 * 60 * 1000;
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // A rotated token is used only while the configured initial token is
 // unchanged, so a fresh login from auth.js replaces a revoked rotation.
-function createTokenStore(file, initial) {
+function createTokenStore(file, initial, write = writeJsonAtomic) {
   const saved = readJson(file, null);
   let current =
     saved?.initial === initial && saved.current ? saved.current : initial;
+  let dirty = false;
+  const persist = () => {
+    try {
+      write(file, { initial, current });
+      dirty = false;
+    } catch (e) {
+      dirty = true;
+      console.error("[ru-skipper] saving the refresh token failed:", e.message);
+    }
+  };
   return {
-    get: () => current,
+    get() {
+      if (dirty) persist();
+      return current;
+    },
     save(token) {
-      writeJsonAtomic(file, { initial, current: token });
       current = token;
+      persist();
     },
   };
 }
@@ -44,7 +58,10 @@ async function runLoop({ skipper, bot, health, sleep = realSleep }) {
         console.error("[ru-skipper]", e.message);
         return;
       }
-      delay = e.retryAfterMs || Math.min(60000, 1000 * 2 ** failures++);
+      delay = Math.min(
+        MAX_DELAY_MS,
+        e.retryAfterMs || Math.min(60000, 1000 * 2 ** failures++),
+      );
       if (!e.retryAfterMs) console.error("[ru-skipper]", e.message);
     }
     await sleep(delay);

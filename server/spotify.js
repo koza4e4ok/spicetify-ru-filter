@@ -56,7 +56,16 @@ function createSpotify({
       );
     accessToken = body.access_token;
     expiresAt = now() + ((body.expires_in || 3600) - 60) * 1000;
-    if (body.refresh_token) saveRefreshToken(body.refresh_token);
+    if (body.refresh_token) {
+      try {
+        saveRefreshToken(body.refresh_token);
+      } catch (e) {
+        console.error(
+          "[ru-skipper] saving the refresh token failed:",
+          e.message,
+        );
+      }
+    }
   }
 
   async function request(method, path, retried = false) {
@@ -67,17 +76,22 @@ function createSpotify({
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (res.status === 401 && !retried) {
+      await res.body?.cancel();
       accessToken = null;
       return request(method, path, true);
     }
-    if (res.status === 429)
+    if (res.status === 429) {
+      await res.body?.cancel();
       throw new SpotifyError(429, "Spotify rate limit", retryAfterMs(res));
+    }
     if (res.status === 204) return null;
-    if (!res.ok)
+    if (!res.ok) {
+      await res.body?.cancel();
       throw new SpotifyError(
         res.status,
         `Spotify ${method} ${path.split("?")[0]} ${res.status}`,
       );
+    }
     const text = await res.text();
     return text ? JSON.parse(text) : null;
   }

@@ -46,3 +46,39 @@ test("a rotated token survives restarts until a new login replaces it", () => {
   assert.equal(createTokenStore(file, "fresh").get(), "fresh");
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
+
+test("a failed write keeps the rotated token in memory and retries it", () => {
+  let fail = true;
+  const writes = [];
+  const store = createTokenStore("f", "r0", (file, data) => {
+    if (fail) throw new Error("disk full");
+    writes.push(data);
+  });
+  store.save("r1");
+  assert.equal(store.get(), "r1");
+  assert.deepEqual(writes, []);
+  fail = false;
+  assert.equal(store.get(), "r1");
+  assert.deepEqual(writes, [{ initial: "r0", current: "r1" }]);
+  store.get();
+  assert.equal(writes.length, 1);
+});
+
+test("runLoop caps a huge Retry-After", async () => {
+  const outcomes = [
+    () => {
+      throw new SpotifyError(429, "rate", 2 ** 40);
+    },
+    () => {
+      throw new AuthRevokedError("revoked");
+    },
+  ];
+  const sleeps = [];
+  await runLoop({
+    skipper: { tick: async () => outcomes.shift()() },
+    bot: { alert: () => {} },
+    health: createHealth(),
+    sleep: async (ms) => sleeps.push(ms),
+  });
+  assert.deepEqual(sleeps, [6 * 60 * 60 * 1000]);
+});

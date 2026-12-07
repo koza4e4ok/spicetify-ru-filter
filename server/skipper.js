@@ -4,7 +4,6 @@ const PLAYING_MS = 3000;
 const PAUSED_MS = 15000;
 const IDLE_MS = 60000;
 const MAX_SKIPS = 15;
-const SKIP_WINDOW_MS = 20000;
 const PREFETCH = 20;
 
 const isTrack = (item) =>
@@ -33,7 +32,7 @@ function createSkipper({
   let lastUri = null;
   let nowPlaying = null;
   let paused = false;
-  let recentSkips = [];
+  let streak = 0;
   const stats = { day: "", skips: 0 };
 
   function decide(track) {
@@ -82,15 +81,17 @@ function createSkipper({
       sleep(deadlineMs),
     ]);
     const result = decide(track);
-    if (result.verdict !== "blocked") return;
+    if (result.verdict !== "blocked") {
+      streak = 0;
+      return;
+    }
 
     // The desktop extension (or the user) may already have moved on.
     const again = await spotify.current();
     if (!again?.playing || again.item?.uri !== track.uri) return;
 
-    const t = now();
-    recentSkips = recentSkips.filter((s) => t - s < SKIP_WINDOW_MS);
-    if (recentSkips.length >= MAX_SKIPS) {
+    if (streak >= MAX_SKIPS) {
+      streak = 0;
       if (!dryRun) await spotify.pause();
       notify.alert(
         "loop",
@@ -98,7 +99,7 @@ function createSkipper({
       );
       return;
     }
-    recentSkips.push(t);
+    streak++;
     if (!dryRun) await spotify.next();
     countSkip();
     const artist =

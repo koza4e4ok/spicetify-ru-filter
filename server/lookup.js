@@ -61,7 +61,10 @@ function createLookup({
       headers: { Accept: accept, "User-Agent": USER_AGENT },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      await res.body?.cancel();
+      return null;
+    }
     if (!res.ok) throw new Error(`${new URL(url).host} ${res.status}`);
     return res.json();
   }

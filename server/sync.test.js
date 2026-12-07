@@ -73,6 +73,22 @@ test("CORS answers only the Spotify desktop origin", async () => {
   s.server.close();
 });
 
+test("preflight allows private network access for the Spotify origin", async () => {
+  const s = await start();
+  const headers = {
+    Origin: SPOTIFY_ORIGIN,
+    "Access-Control-Request-Private-Network": "true",
+  };
+  const ok = await fetch(`${s.base}/lists`, { method: "OPTIONS", headers });
+  assert.equal(ok.headers.get("access-control-allow-private-network"), "true");
+  const other = await fetch(`${s.base}/lists`, {
+    method: "OPTIONS",
+    headers: { ...headers, Origin: "https://evil.example" },
+  });
+  assert.equal(other.headers.get("access-control-allow-private-network"), null);
+  s.server.close();
+});
+
 test("invalid JSON is rejected", async () => {
   const s = await start();
   const res = await fetch(`${s.base}/lists`, {
