@@ -6,6 +6,9 @@ DIR=/opt/ru-skipper
 SECRETS=(spotify-client-id spotify-refresh-token telegram-bot-token telegram-chat-id sync-token)
 
 node_bin=$(command -v node) || { echo "Node.js 24+ is required"; exit 1; }
+case "$node_bin" in
+  /root/* | /home/*) echo "Node.js under a home directory can't run as the service (ProtectHome). Install Node.js 24+ system-wide."; exit 1 ;;
+esac
 node_major=$("$node_bin" -p 'process.versions.node.split(".")[0]')
 [ "$node_major" -ge 24 ] || { echo "Node.js 24+ is required, found $("$node_bin" --version)"; exit 1; }
 
