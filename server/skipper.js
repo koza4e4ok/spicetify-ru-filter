@@ -86,7 +86,7 @@ function createSkipper({
 
     // The desktop extension (or the user) may already have moved on.
     const again = await spotify.current();
-    if (again?.item?.uri !== track.uri) return;
+    if (!again?.playing || again.item?.uri !== track.uri) return;
 
     const t = now();
     recentSkips = recentSkips.filter((s) => t - s < SKIP_WINDOW_MS);
@@ -109,8 +109,9 @@ function createSkipper({
   return {
     async tick() {
       const cur = await spotify.current();
-      if (!cur?.item) return IDLE_MS;
+      if (!cur) return IDLE_MS;
       if (!cur.playing) return PAUSED_MS;
+      if (!cur.item) return PLAYING_MS;
       if (cur.item.uri !== lastUri) {
         lastUri = cur.item.uri;
         try {

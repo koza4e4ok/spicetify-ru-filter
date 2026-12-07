@@ -11,7 +11,13 @@ const item = (id, name, artists, extra = {}) => ({
   ...extra,
 });
 
-function setup({ countries = {}, blocked = [], dryRun = false, currents }) {
+function setup({
+  countries = {},
+  blocked = [],
+  dryRun = false,
+  currents,
+  now,
+}) {
   const calls = { next: 0, pause: 0, skipped: [], alerts: [] };
   let n = 0;
   const spotify = {
@@ -35,6 +41,7 @@ function setup({ countries = {}, blocked = [], dryRun = false, currents }) {
     notify,
     dryRun,
     deadlineMs: 20,
+    now,
   });
   return { skipper, calls };
 }
@@ -154,4 +161,42 @@ test("a failed decision is retried on the next tick", async () => {
   await assert.rejects(skipper.tick());
   await skipper.tick();
   assert.equal(calls.next, 1);
+});
+
+test("an ad keeps the fast poll so the next track is checked quickly", async () => {
+  const { skipper, calls } = setup({
+    currents: [{ playing: true, item: null }],
+  });
+  assert.equal(await skipper.tick(), 3000);
+  assert.equal(calls.next, 0);
+});
+
+test("doesn't skip when playback was paused before the skip", async () => {
+  const it = item("t9", "Hit", [["ru1", "Star"]]);
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents: [playing(it), { playing: false, item: it }],
+  });
+  await skipper.tick();
+  assert.equal(calls.next, 0);
+});
+
+test("skips spread over more than 20 seconds don't trip the loop guard", async () => {
+  let t = 0;
+  const currents = [];
+  for (let i = 0; i < 20; i++) {
+    const it = item(`s${i}`, "Hit", [["ru1", "Star"]]);
+    currents.push(playing(it), playing(it));
+  }
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents,
+    now: () => t,
+  });
+  for (let i = 0; i < 20; i++) {
+    t += 2000;
+    await skipper.tick();
+  }
+  assert.equal(calls.pause, 0);
+  assert.equal(calls.next, 20);
 });
