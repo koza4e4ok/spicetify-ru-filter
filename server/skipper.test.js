@@ -61,7 +61,7 @@ test("skips a Russian artist and reports it", async () => {
     countries: { ru1: ["RU"] },
     currents: [playing(it)],
   });
-  assert.equal(await skipper.tick(), 800, "checks again soon after a skip");
+  assert.equal(await skipper.tick(), 500, "checks again soon after a skip");
   assert.equal(calls.next, 1);
   assert.equal(calls.skipped[0].result.reason, "Russian artist");
   assert.deepEqual(calls.skipped[0].artist, { id: "ru1", name: "SUPERFRESH" });
@@ -78,12 +78,13 @@ test("keeps an artist with a Ukrainian country", async () => {
   assert.equal(calls.next, 0);
 });
 
-test("doesn't skip when the track changed before the skip", async () => {
+test("with the desktop app open, doesn't skip when the track changed before the skip", async () => {
   const a = item("t3", "Hit", [["ru1", "Star"]]);
   const b = item("t4", "Other", [["x", "Someone"]]);
   const { skipper, calls } = setup({
     countries: { ru1: ["RU"] },
     currents: [playing(a), playing(b)],
+    devices: [{ type: "Computer" }],
   });
   await skipper.tick();
   assert.equal(calls.next, 0);
@@ -93,7 +94,7 @@ test("pauses after 15 skips in a row", async () => {
   const currents = [];
   for (let i = 0; i < 16; i++) {
     const it = item(`r${i}`, "Song", [["ru1", "Star"]]);
-    currents.push(playing(it), playing(it));
+    currents.push(playing(it));
   }
   const { skipper, calls } = setup({ countries: { ru1: ["RU"] }, currents });
   for (let i = 0; i < 16; i++) await skipper.tick();
@@ -151,17 +152,18 @@ test("a failed decision is retried on the next tick", async () => {
   const calls = { next: 0 };
   const skipper = createSkipper({
     spotify: {
-      current: async () => {
-        n++;
-        if (n === 2) throw new Error("network");
-        return playing(it);
-      },
+      current: async () => playing(it),
       queue: async () => [],
       next: async () => calls.next++,
       pause: async () => {},
     },
     lookup: { countriesOf: () => undefined, lookup: async () => {} },
-    lists: { sets: () => ({ blocked: new Set(["b1"]), allowed: new Set() }) },
+    lists: {
+      sets: () => {
+        if (++n === 1) throw new Error("disk");
+        return { blocked: new Set(["b1"]), allowed: new Set() };
+      },
+    },
     notify: { skipped() {}, alert() {} },
     deadlineMs: 20,
   });
@@ -174,15 +176,16 @@ test("an ad keeps the fast poll so the next track is checked quickly", async () 
   const { skipper, calls } = setup({
     currents: [{ playing: true, item: null }],
   });
-  assert.equal(await skipper.tick(), 2000);
+  assert.equal(await skipper.tick(), 1000);
   assert.equal(calls.next, 0);
 });
 
-test("doesn't skip when playback was paused before the skip", async () => {
+test("with the desktop app open, doesn't skip when playback was paused before the skip", async () => {
   const it = item("t9", "Hit", [["ru1", "Star"]]);
   const { skipper, calls } = setup({
     countries: { ru1: ["RU"] },
     currents: [playing(it), { playing: false, item: it }],
+    devices: [{ type: "Computer" }],
   });
   await skipper.tick();
   assert.equal(calls.next, 0);
@@ -195,14 +198,14 @@ test("a kept track resets the skip streak", async () => {
     const kept = i === 10;
     ids.push(kept ? "ok" : "ru1");
     const it = item(`s${i}`, "Hit", [[kept ? "ok" : "ru1", "Star"]]);
-    currents.push(playing(it), playing(it));
+    currents.push(playing(it));
   }
   const { skipper, calls } = setup({
     countries: { ru1: ["RU"], ok: ["US"] },
     currents,
   });
   for (let i = 0; i < 31; i++) await skipper.tick();
-  assert.equal(calls.next, 28);
+  assert.equal(calls.next, 29);
   assert.equal(calls.pause, 1);
 });
 
@@ -210,7 +213,7 @@ test("after the pause the streak starts fresh", async () => {
   const currents = [];
   for (let i = 0; i < 18; i++) {
     const it = item(`p${i}`, "Hit", [["ru1", "Star"]]);
-    currents.push(playing(it), playing(it));
+    currents.push(playing(it));
   }
   const { skipper, calls } = setup({ countries: { ru1: ["RU"] }, currents });
   for (let i = 0; i < 18; i++) await skipper.tick();
@@ -222,7 +225,7 @@ test("/pause and /resume start a fresh skip streak", async () => {
   const currents = [];
   for (let i = 0; i < 16; i++) {
     const it = item(`q${i}`, "Song", [["ru1", "Star"]]);
-    currents.push(playing(it), playing(it));
+    currents.push(playing(it));
   }
   const { skipper, calls } = setup({ countries: { ru1: ["RU"] }, currents });
   for (let i = 0; i < 14; i++) await skipper.tick();
@@ -237,7 +240,7 @@ test("the loop guard in dry run says it would pause", async () => {
   const currents = [];
   for (let i = 0; i < 16; i++) {
     const it = item(`d${i}`, "Song", [["ru1", "Star"]]);
-    currents.push(playing(it), playing(it));
+    currents.push(playing(it));
   }
   const { skipper, calls } = setup({
     countries: { ru1: ["RU"] },
@@ -270,10 +273,10 @@ test("checks again just after the current track should end", async () => {
   let t = 0;
   const it = item("e1", "Song", [["x", "Someone"]], { duration_ms: 200000 });
   const { skipper } = setup({
-    currents: [{ playing: true, item: it, progressMs: 199000 }],
+    currents: [{ playing: true, item: it, progressMs: 199500 }],
     now: () => t,
   });
-  assert.equal(await skipper.tick(), 1300);
+  assert.equal(await skipper.tick(), 800);
 });
 
 test("never polls a playing track faster than every 0.5 s", async () => {
@@ -299,12 +302,13 @@ test("with the desktop app open, waits until 1.5 s in before skipping", async ()
   assert.equal(calls.next, 1);
 });
 
-test("without the desktop app, skips without waiting", async () => {
+test("without the desktop app, skips without waiting or checking again", async () => {
   const it = item("g2", "Song", [["ru1", "Star"]]);
   const cur = { playing: true, item: it, progressMs: 400 };
+  const other = playing(item("g3", "Other", [["x", "Someone"]]));
   const { skipper, calls } = setup({
     countries: { ru1: ["RU"] },
-    currents: [cur, cur],
+    currents: [cur, other],
     devices: [{ type: "Smartphone" }],
   });
   await skipper.tick();

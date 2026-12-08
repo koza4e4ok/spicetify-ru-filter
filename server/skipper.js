@@ -1,12 +1,12 @@
 const { evaluateTrack } = require("../ruFilter.js");
 
-const PLAYING_MS = 2000;
-const AFTER_SKIP_MS = 800;
+const PLAYING_MS = 1000;
+const AFTER_SKIP_MS = 500;
 const END_MARGIN_MS = 300;
 const MIN_POLL_MS = 500;
 // The desktop extension skips about 1 s into a track; give it the first try.
 const DESKTOP_GRACE_MS = 1500;
-const DEVICES_EVERY_MS = 60000;
+const DEVICES_EVERY_MS = 20000;
 const PAUSED_MS = 15000;
 const IDLE_MS = 60000;
 const MAX_SKIPS = 15;
@@ -122,13 +122,17 @@ function createSkipper({
       return false;
     }
 
+    let progressMs = cur.progressMs;
     if (desktopOpen) {
       const played = (cur.progressMs ?? 0) + (now() - polledAt);
       if (played < DESKTOP_GRACE_MS) await sleep(DESKTOP_GRACE_MS - played);
+      // The desktop extension may already have moved on.
+      const again = await spotify.current();
+      if (!again?.playing || again.item?.uri !== track.uri) return false;
+      progressMs = again.progressMs;
+    } else if (typeof progressMs === "number") {
+      progressMs += now() - polledAt;
     }
-    // The desktop extension (or the user) may already have moved on.
-    const again = await spotify.current();
-    if (!again?.playing || again.item?.uri !== track.uri) return false;
 
     if (streak >= MAX_SKIPS) {
       streak = 0;
@@ -143,9 +147,9 @@ function createSkipper({
     }
     streak++;
     if (!dryRun) await spotify.next();
-    if (typeof again.progressMs === "number")
+    if (typeof progressMs === "number")
       log(
-        `[skipper] ${dryRun ? "would skip" : "skipped"} ${(again.progressMs / 1000).toFixed(1)} s in`,
+        `[skipper] ${dryRun ? "would skip" : "skipped"} ${(progressMs / 1000).toFixed(1)} s in`,
       );
     countSkip();
     const artist =
