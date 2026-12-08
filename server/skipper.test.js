@@ -115,7 +115,7 @@ test("dry run reports without skipping", async () => {
   assert.equal(calls.skipped[0].dryRun, true);
 });
 
-test("paused filter and episodes are left alone; idle and paused polling slow down", async () => {
+test("paused filter and episodes are left alone; idle and paused polling slow down a little", async () => {
   const ru = item("t6", "Song", [["b1", "Blocked"]]);
   const p = setup({ blocked: ["b1"], currents: [playing(ru)] });
   p.skipper.setPaused(true);
@@ -127,11 +127,45 @@ test("paused filter and episodes are left alone; idle and paused polling slow do
   });
   await ep.skipper.tick();
   assert.equal(ep.calls.next, 0);
-  assert.equal(await setup({ currents: [null] }).skipper.tick(), 60000);
+  assert.equal(await setup({ currents: [null] }).skipper.tick(), 5000);
   assert.equal(
     await setup({ currents: [{ playing: false, item: ru }] }).skipper.tick(),
-    15000,
+    2000,
   );
+});
+
+test("a pause is checked every 2 s for 10 minutes, then every 5 s", async () => {
+  let t = 0;
+  const it = item("pp", "Song", [["x", "Someone"]]);
+  const { skipper } = setup({
+    currents: [{ playing: false, item: it }],
+    now: () => t,
+  });
+  assert.equal(await skipper.tick(), 2000);
+  t = 599000;
+  assert.equal(await skipper.tick(), 2000);
+  t = 600001;
+  assert.equal(await skipper.tick(), 5000);
+});
+
+test("after a skip, checks every 0.3 s while Spotify still shows the skipped track", async () => {
+  let t = 0;
+  const it = item("ss", "Song", [["ru1", "Star"]], { duration_ms: 200000 });
+  const cur = { playing: true, item: it, progressMs: 100 };
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents: [cur],
+    now: () => t,
+  });
+  assert.equal(await skipper.tick(), 500);
+  assert.equal(calls.next, 1);
+  t = 500;
+  assert.equal(await skipper.tick(), 300);
+  t = 1900;
+  assert.equal(await skipper.tick(), 300);
+  t = 2100;
+  assert.equal(await skipper.tick(), 1000, "gives up after 2 s");
+  assert.equal(calls.next, 1);
 });
 
 test("recheck re-decides the current track (e.g. after /block)", async () => {
