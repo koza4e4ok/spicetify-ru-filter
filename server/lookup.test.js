@@ -9,7 +9,13 @@ const { createHealth } = require("./health.js");
 const cacheFile = () =>
   path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ru-lookup-")), "cache.json");
 
-function fakeFetch({ wikidata = {}, mb = {}, wdFail = false, wdDelay = 0 }) {
+function fakeFetch({
+  wikidata = {},
+  mb = {},
+  wdFail = false,
+  wdDelay = 0,
+  mbBusy = 0,
+}) {
   const calls = [];
   const ok = (body) => ({ ok: true, status: 200, json: async () => body });
   const fetch = async (url) => {
@@ -28,6 +34,10 @@ function fakeFetch({ wikidata = {}, mb = {}, wdFail = false, wdDelay = 0 }) {
       );
       return ok({ results: { bindings } });
     }
+    if (mbBusy > 0) {
+      mbBusy--;
+      return { ok: false, status: 503 };
+    }
     const id = decodeURIComponent(url).match(/artist\/([A-Za-z0-9]+)/)[1];
     return mb[id]
       ? ok({ relations: [{ artist: { country: mb[id] } }] })
@@ -44,6 +54,7 @@ const make = (opts, file = cacheFile()) => {
     cacheFile: file,
     health,
     mbIntervalMs: 0,
+    mbBusyRetryMs: 0,
   });
   return { ...lookup, calls: f.calls, file, health };
 };
@@ -115,4 +126,18 @@ test("invalid artist ids never reach a request", async () => {
   const l = make({});
   await l.lookup(['bad"} ?x', "short"]);
   assert.equal(l.calls.length, 0);
+});
+
+test("a busy MusicBrainz is tried once more", async () => {
+  const l = make({ mb: { mbArtist00000000000006: "RU" }, mbBusy: 1 });
+  await l.lookup(["mbArtist00000000000006"]);
+  assert.deepEqual(l.countriesOf("mbArtist00000000000006"), ["RU"]);
+  assert.match(l.health.summary(), /MusicBrainz: 1 ok, 0 failed/);
+});
+
+test("MusicBrainz busy twice counts as one failure", async () => {
+  const l = make({ mb: { mbArtist00000000000007: "RU" }, mbBusy: 2 });
+  await l.lookup(["mbArtist00000000000007"]);
+  assert.equal(l.countriesOf("mbArtist00000000000007"), undefined);
+  assert.match(l.health.summary(), /MusicBrainz: 0 ok, 1 failed/);
 });

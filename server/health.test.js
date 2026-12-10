@@ -9,7 +9,27 @@ test("a repeated failure keeps the original failing-since time", () => {
   now = 10;
   health.record("Wikidata", new Error("timeout"));
   now = 100;
+  health.record("Wikidata", new Error("timeout"));
   assert.deepEqual(health.failingLongerThan(100), ["Wikidata"]);
+});
+
+test("one failure followed by quiet is not an outage", () => {
+  let now = 0;
+  const health = createHealth(() => now);
+  health.record("MusicBrainz", new Error("musicbrainz.org 503"));
+  now = 5000;
+  assert.deepEqual(health.failingLongerThan(100), []);
+});
+
+test("an outage stops being reported once failures stop coming", () => {
+  let now = 0;
+  const health = createHealth(() => now);
+  health.record("MusicBrainz", new Error("busy"));
+  now = 150;
+  health.record("MusicBrainz", new Error("busy"));
+  assert.deepEqual(health.failingLongerThan(100), ["MusicBrainz"]);
+  now = 250;
+  assert.deepEqual(health.failingLongerThan(100), []);
 });
 
 test("a success clears the failing state", () => {
@@ -26,6 +46,7 @@ test("failing for exactly the threshold counts", () => {
   const health = createHealth(() => now);
   health.record("Wikidata", new Error("timeout"));
   now = 100;
+  health.record("Wikidata", new Error("timeout"));
   assert.deepEqual(health.failingLongerThan(100), ["Wikidata"]);
 });
 

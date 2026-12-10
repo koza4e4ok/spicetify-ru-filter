@@ -5,6 +5,8 @@ const FOUND_TTL = 180 * DAY;
 const NOT_FOUND_TTL = 30 * DAY;
 const RETRY_AFTER_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 4000;
+// MusicBrainz answers 503 when it's busy; a second try a moment later usually works.
+const MB_BUSY_RETRY_MS = 2000;
 const BATCH = 50;
 const ARTIST_ID = /^[A-Za-z0-9]{22}$/;
 const QID_TO_CODE = { Q159: "RU", Q212: "UA" };
@@ -18,6 +20,7 @@ function createLookup({
   now = Date.now,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   mbIntervalMs = 1100,
+  mbBusyRetryMs = MB_BUSY_RETRY_MS,
 }) {
   const cache = readJson(cacheFile, {});
   const failedUntil = new Map();
@@ -67,7 +70,9 @@ function createLookup({
     }
     if (!res.ok) {
       await res.body?.cancel();
-      throw new Error(`${new URL(url).host} ${res.status}`);
+      throw Object.assign(new Error(`${new URL(url).host} ${res.status}`), {
+        status: res.status,
+      });
     }
     return res.json();
   }
@@ -92,10 +97,15 @@ function createLookup({
   }
 
   async function musicbrainz(id) {
-    const json = await getJson(
-      `https://musicbrainz.org/ws/2/url?resource=${encodeURIComponent(`https://open.spotify.com/artist/${id}`)}&inc=artist-rels&fmt=json`,
-      "application/json",
-    );
+    const url = `https://musicbrainz.org/ws/2/url?resource=${encodeURIComponent(`https://open.spotify.com/artist/${id}`)}&inc=artist-rels&fmt=json`;
+    let json;
+    try {
+      json = await getJson(url, "application/json");
+    } catch (e) {
+      if (e.status !== 503) throw e;
+      await sleep(mbBusyRetryMs);
+      json = await getJson(url, "application/json");
+    }
     return (json?.relations || [])
       .map((r) => r.artist?.country)
       .filter(Boolean);

@@ -8,20 +8,27 @@ function createHealth(now = Date.now) {
         failed: 0,
         lastError: "",
         failingSince: null,
+        lastFailedAt: null,
       });
       if (error) {
         s.failed++;
         s.lastError = String(error?.message || error).slice(0, 160);
         s.failingSince ??= now();
+        s.lastFailedAt = now();
       } else {
         s.ok++;
         s.failingSince = null;
       }
     },
+    // Failing means failures that keep coming over the whole spell, with no success in between:
+    // one failure followed by quiet (lookups are sparse) is not an outage.
     failingLongerThan(ms) {
       return Object.entries(sources)
         .filter(
-          ([, s]) => s.failingSince !== null && now() - s.failingSince >= ms,
+          ([, s]) =>
+            s.failingSince !== null &&
+            s.lastFailedAt - s.failingSince >= ms &&
+            now() - s.lastFailedAt < ms,
         )
         .map(([name]) => name);
     },
