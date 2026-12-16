@@ -163,3 +163,27 @@ test("a failed save answers 500 and keeps serving", async () => {
   assert.equal((await fetch(`${s.base}/lists`, { headers: auth })).status, 200);
   s.server.close();
 });
+
+test("GET /status returns the status callback's object behind the token", async () => {
+  const lists = createListStore(
+    path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ru-sync-")), "lists.json"),
+    () => 10,
+  );
+  const server = createSyncServer({
+    lists,
+    token: "secret",
+    status: () => ({ skipping: "quota", quotaUntil: 5 }),
+    log: () => {},
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await fetch(`${base}/status`)).status, 401);
+  const res = await fetch(`${base}/status`, { headers: auth });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { skipping: "quota", quotaUntil: 5 });
+  assert.equal(
+    (await fetch(`${base}/status`, { method: "POST", headers: auth })).status,
+    405,
+  );
+  server.close();
+});

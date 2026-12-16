@@ -396,3 +396,20 @@ test("the device list is only checked while something plays", async () => {
   await play.skipper.tick();
   assert.equal(play.calls.devices, 1);
 });
+
+test("remembers the last skipped track", async () => {
+  let t = 5000;
+  const ru = item("ls", "Song", [["ru1", "Star"]], { duration_ms: 200000 });
+  const { skipper } = setup({
+    countries: { ru1: ["RU"] },
+    currents: [{ playing: true, item: ru, progressMs: 100 }],
+    now: () => t,
+  });
+  assert.equal(skipper.lastSkip(), null);
+  await skipper.tick();
+  assert.deepEqual(skipper.lastSkip(), {
+    title: "Song",
+    artist: "Star",
+    at: 5000,
+  });
+});

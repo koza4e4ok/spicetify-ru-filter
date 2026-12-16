@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { runLoop, createTokenStore } = require("./main.js");
+const { runLoop, createTokenStore, statusOf } = require("./main.js");
 const { SpotifyError, AuthRevokedError } = require("./spotify.js");
 const { createHealth } = require("./health.js");
 
@@ -113,4 +113,64 @@ test("a long Retry-After is reported as a used-up quota, not as a failure", asyn
   assert.equal(alerts[0].kind, "quota");
   assert.match(alerts[0].text, /until about 11:30,/);
   assert.doesNotMatch(health.summary(), /rate/);
+});
+
+test("runLoop reports the quota wait and clears it after a good tick", async () => {
+  const outcomes = [
+    () => {
+      throw new SpotifyError(429, "rate", 20 * 60 * 1000);
+    },
+    () => 1000,
+    () => {
+      throw new AuthRevokedError("revoked");
+    },
+  ];
+  const quota = [];
+  await runLoop({
+    skipper: { tick: async () => outcomes.shift()() },
+    bot: { alert: () => {} },
+    health: createHealth(),
+    sleep: async () => {},
+    now: () => 1000,
+    onQuota: (until) => quota.push(until),
+  });
+  assert.deepEqual(quota, [1000 + 20 * 60 * 1000, null]);
+});
+
+test("statusOf summarises skipping, quota and today's skips", () => {
+  const now = Date.UTC(2026, 11, 16, 12);
+  const skipper = {
+    isPaused: () => false,
+    stats: () => ({ day: "2026-12-16", skips: 3 }),
+    lastSkip: () => ({ title: "T", artist: "A", at: now - 1 }),
+  };
+  assert.deepEqual(
+    statusOf({ skipper, quotaUntil: now + 60000, dryRun: false, now }),
+    {
+      skipping: "quota",
+      dryRun: false,
+      quotaUntil: now + 60000,
+      skipsToday: 3,
+      lastSkip: { title: "T", artist: "A", at: now - 1 },
+    },
+  );
+  const yesterday = {
+    ...skipper,
+    stats: () => ({ day: "2026-12-15", skips: 9 }),
+  };
+  const s = statusOf({
+    skipper: yesterday,
+    quotaUntil: now - 1,
+    dryRun: true,
+    now,
+  });
+  assert.equal(s.skipping, "on");
+  assert.equal(s.quotaUntil, null);
+  assert.equal(s.skipsToday, 0);
+  const paused = { ...skipper, isPaused: () => true };
+  assert.equal(
+    statusOf({ skipper: paused, quotaUntil: null, dryRun: false, now })
+      .skipping,
+    "off",
+  );
 });

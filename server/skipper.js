@@ -47,6 +47,7 @@ function createSkipper({
   let skippedUri = null;
   let skippedAt = 0;
   let nowPlaying = null;
+  let lastSkip = null;
   let paused = false;
   let streak = 0;
   let desktopOpen = false;
@@ -173,9 +174,10 @@ function createSkipper({
       log(
         `[skipper] ${dryRun ? "would skip" : "skipped"} ${(progressMs / 1000).toFixed(1)} s in`,
       );
-    countSkip();
     const artist =
       track.artists.find((a) => a.name === result.artist) || track.artists[0];
+    countSkip();
+    lastSkip = { title: track.title, artist: artist?.name || "", at: now() };
     notify.skipped({ track, result, artist, dryRun });
     return true;
   }
@@ -226,6 +228,7 @@ function createSkipper({
     },
     isPaused: () => paused,
     stats: () => ({ ...stats }),
+    lastSkip: () => (lastSkip ? { ...lastSkip } : null),
   };
 }
 

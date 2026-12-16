@@ -62,12 +62,26 @@ function clockTime(at, now) {
     : `${time} tomorrow`;
 }
 
+function statusOf({ skipper, quotaUntil, dryRun, now }) {
+  const quota = quotaUntil && quotaUntil > now ? quotaUntil : null;
+  const stats = skipper.stats();
+  const today = new Date(now).toISOString().slice(0, 10);
+  return {
+    skipping: quota ? "quota" : skipper.isPaused() ? "off" : "on",
+    dryRun,
+    quotaUntil: quota,
+    skipsToday: stats.day === today ? stats.skips : 0,
+    lastSkip: skipper.lastSkip(),
+  };
+}
+
 async function runLoop({
   skipper,
   bot,
   health,
   sleep = realSleep,
   now = Date.now,
+  onQuota = () => {},
 }) {
   let failures = 0;
   for (;;) {
@@ -76,6 +90,7 @@ async function runLoop({
       delay = await skipper.tick();
       health.record("Spotify");
       failures = 0;
+      onQuota(null);
     } catch (e) {
       if (e.retryAfterMs >= QUOTA_WAIT_MS) {
         delay = Math.min(MAX_DELAY_MS, e.retryAfterMs);
@@ -86,6 +101,7 @@ async function runLoop({
           "quota",
           `Spotify quota used up, so skipping is off until about ${clockTime(now() + delay, now())}, when I'll try again.`,
         );
+        onQuota(now() + delay);
         await sleep(delay);
         continue;
       }
@@ -158,10 +174,13 @@ async function main() {
     buttons: config.telegramPoll,
   });
 
+  let quotaUntil = null;
   createSyncServer({
     lists,
     token: config.syncToken,
     onChange: () => skipper.recheck(),
+    status: () =>
+      statusOf({ skipper, quotaUntil, dryRun: config.dryRun, now: Date.now() }),
   })
     .on("error", (e) => {
       console.error("[sync] can't listen:", e.message);
@@ -195,7 +214,7 @@ async function main() {
       }
       process.exit(0);
     });
-  await runLoop({ skipper, bot, health });
+  await runLoop({ skipper, bot, health, onQuota: (u) => (quotaUntil = u) });
 }
 
 if (require.main === module) {
@@ -205,4 +224,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runLoop, createTokenStore };
+module.exports = { runLoop, createTokenStore, statusOf };

@@ -5,7 +5,13 @@ const SPOTIFY_ORIGIN = "https://xpui.app.spotify.com";
 const MAX_BODY = 1024 * 1024;
 const DRAIN_MAX = 8 * MAX_BODY;
 
-function createSyncServer({ lists, token, onChange, log = console.error }) {
+function createSyncServer({
+  lists,
+  token,
+  onChange,
+  status,
+  log = console.error,
+}) {
   if (typeof token !== "string" || !token)
     throw new Error("createSyncServer needs a sync token");
   const expected = Buffer.from(`Bearer ${token}`);
@@ -57,6 +63,12 @@ function createSyncServer({ lists, token, onChange, log = console.error }) {
       )
         cors["Access-Control-Allow-Private-Network"] = "true";
       return reply(204);
+    }
+    if (pathname === "/status") {
+      if (!authorized(req)) return reply(401, { error: "unauthorized" });
+      if (req.method !== "GET")
+        return reply(405, { error: "method not allowed" });
+      return reply(200, status ? status() : {});
     }
     if (pathname !== "/lists") return reply(404, { error: "not found" });
     if (!authorized(req)) return reply(401, { error: "unauthorized" });
