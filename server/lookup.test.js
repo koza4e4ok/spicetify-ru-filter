@@ -49,14 +49,16 @@ function fakeFetch({
 const make = (opts, file = cacheFile()) => {
   const f = fakeFetch(opts);
   const health = createHealth();
+  const logs = [];
   const lookup = createLookup({
     fetch: f.fetch,
     cacheFile: file,
     health,
     mbIntervalMs: 0,
     mbBusyRetryMs: 0,
+    log: (line) => logs.push(line),
   });
-  return { ...lookup, calls: f.calls, file, health };
+  return { ...lookup, calls: f.calls, file, health, logs };
 };
 
 test("Wikidata citizenship maps to RU and UA", async () => {
@@ -87,6 +89,12 @@ test("a failed lookup isn't retried within 5 minutes", async () => {
   assert.equal(l.countriesOf("xArtist000000000000005"), undefined);
   await l.lookup(["xArtist000000000000005"]);
   assert.equal(l.calls.length, 1);
+});
+
+test("a failed Wikidata lookup is logged", async () => {
+  const l = make({ wdFail: true });
+  await l.lookup(["xArtist000000000000007"]);
+  assert.deepEqual(l.logs, ["[lookup] Wikidata: query.wikidata.org 503"]);
 });
 
 test("cache survives a restart", async () => {

@@ -25,9 +25,16 @@ function setup({
   const spotify = {
     current: async () => currents[Math.min(n++, currents.length - 1)],
     queue: async () => [],
-    next: async () => calls.next++,
+    next: async () => (calls.nextImpl ? calls.nextImpl() : calls.next++),
     pause: async () => calls.pause++,
-    ...(devices ? { devices: async () => devices } : {}),
+    ...(devices
+      ? {
+          devices: async () => {
+            calls.devices = (calls.devices || 0) + 1;
+            return devices;
+          },
+        }
+      : {}),
   };
   const lookup = { countriesOf: (id) => countries[id], lookup: async () => {} };
   const lists = {
@@ -115,7 +122,7 @@ test("dry run reports without skipping", async () => {
   assert.equal(calls.skipped[0].dryRun, true);
 });
 
-test("paused filter and episodes are left alone; idle and paused polling slow down a little", async () => {
+test("paused filter and episodes are left alone; idle and paused polling slow down", async () => {
   const ru = item("t6", "Song", [["b1", "Blocked"]]);
   const p = setup({ blocked: ["b1"], currents: [playing(ru)] });
   p.skipper.setPaused(true);
@@ -127,25 +134,25 @@ test("paused filter and episodes are left alone; idle and paused polling slow do
   });
   await ep.skipper.tick();
   assert.equal(ep.calls.next, 0);
-  assert.equal(await setup({ currents: [null] }).skipper.tick(), 5000);
+  assert.equal(await setup({ currents: [null] }).skipper.tick(), 30000);
   assert.equal(
     await setup({ currents: [{ playing: false, item: ru }] }).skipper.tick(),
-    2000,
+    5000,
   );
 });
 
-test("a pause is checked every 2 s for 10 minutes, then every 5 s", async () => {
+test("a pause is checked every 5 s for 10 minutes, then every 30 s", async () => {
   let t = 0;
   const it = item("pp", "Song", [["x", "Someone"]]);
   const { skipper } = setup({
     currents: [{ playing: false, item: it }],
     now: () => t,
   });
-  assert.equal(await skipper.tick(), 2000);
-  t = 599000;
-  assert.equal(await skipper.tick(), 2000);
-  t = 600001;
   assert.equal(await skipper.tick(), 5000);
+  t = 599000;
+  assert.equal(await skipper.tick(), 5000);
+  t = 600001;
+  assert.equal(await skipper.tick(), 30000);
 });
 
 test("after a skip, checks every 0.3 s while Spotify still shows the skipped track", async () => {
@@ -164,7 +171,7 @@ test("after a skip, checks every 0.3 s while Spotify still shows the skipped tra
   t = 1900;
   assert.equal(await skipper.tick(), 300);
   t = 2100;
-  assert.equal(await skipper.tick(), 1000, "gives up after 2 s");
+  assert.equal(await skipper.tick(), 3000, "gives up after 2 s");
   assert.equal(calls.next, 1);
 });
 
@@ -210,7 +217,7 @@ test("an ad keeps the fast poll so the next track is checked quickly", async () 
   const { skipper, calls } = setup({
     currents: [{ playing: true, item: null }],
   });
-  assert.equal(await skipper.tick(), 1000);
+  assert.equal(await skipper.tick(), 3000);
   assert.equal(calls.next, 0);
 });
 
@@ -348,4 +355,44 @@ test("without the desktop app, skips without waiting or checking again", async (
   await skipper.tick();
   assert.ok(!calls.sleeps.some((ms) => ms > 20), `sleeps: ${calls.sleeps}`);
   assert.equal(calls.next, 1);
+});
+
+test("a skip Spotify refuses is reported once and not retried", async () => {
+  const ru = item("rf", "Song", [["ru1", "Star"]], { duration_ms: 200000 });
+  const { skipper, calls } = setup({
+    countries: { ru1: ["RU"] },
+    currents: [{ playing: true, item: ru, progressMs: 1000 }],
+  });
+  let tries = 0;
+  calls.nextImpl = () => {
+    tries++;
+    throw Object.assign(new Error("Spotify POST /me/player/next 403"), {
+      status: 403,
+    });
+  };
+  await skipper.tick();
+  await skipper.tick();
+  assert.equal(tries, 1);
+  assert.deepEqual(
+    calls.alerts.map((a) => a.kind),
+    ["refused"],
+  );
+  assert.match(calls.alerts[0].text, /Song — Star/);
+  assert.deepEqual(calls.skipped, []);
+});
+
+test("the device list is only checked while something plays", async () => {
+  const it = item("dv", "Song", [["x", "Someone"]]);
+  const idle = setup({ currents: [null], devices: [] });
+  await idle.skipper.tick();
+  assert.equal(idle.calls.devices, undefined);
+  const paused = setup({
+    currents: [{ playing: false, item: it }],
+    devices: [],
+  });
+  await paused.skipper.tick();
+  assert.equal(paused.calls.devices, undefined);
+  const play = setup({ currents: [playing(it)], devices: [] });
+  await play.skipper.tick();
+  assert.equal(play.calls.devices, 1);
 });

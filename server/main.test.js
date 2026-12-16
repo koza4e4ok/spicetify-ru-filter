@@ -89,3 +89,28 @@ test("runLoop caps a huge Retry-After", async () => {
   });
   assert.deepEqual(sleeps, [6 * 60 * 60 * 1000]);
 });
+
+test("a long Retry-After is reported as a used-up quota, not as a failure", async () => {
+  const outcomes = [
+    () => {
+      throw new SpotifyError(429, "rate", 90 * 60 * 1000);
+    },
+    () => {
+      throw new AuthRevokedError("revoked");
+    },
+  ];
+  const sleeps = [];
+  const alerts = [];
+  const health = createHealth();
+  await runLoop({
+    skipper: { tick: async () => outcomes.shift()() },
+    bot: { alert: (kind, text) => alerts.push({ kind, text }) },
+    health,
+    sleep: async (ms) => sleeps.push(ms),
+    now: () => new Date(2026, 11, 16, 10, 0).getTime(),
+  });
+  assert.deepEqual(sleeps, [90 * 60 * 1000]);
+  assert.equal(alerts[0].kind, "quota");
+  assert.match(alerts[0].text, /until about 11:30,/);
+  assert.doesNotMatch(health.summary(), /rate/);
+});

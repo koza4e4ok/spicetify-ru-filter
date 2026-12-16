@@ -4,7 +4,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const FOUND_TTL = 180 * DAY;
 const NOT_FOUND_TTL = 30 * DAY;
 const RETRY_AFTER_MS = 5 * 60 * 1000;
-const FETCH_TIMEOUT_MS = 4000;
+const FETCH_TIMEOUT_MS = 10000;
 // MusicBrainz answers 503 when it's busy; a second try a moment later usually works.
 const MB_BUSY_RETRY_MS = 2000;
 const BATCH = 50;
@@ -21,6 +21,7 @@ function createLookup({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   mbIntervalMs = 1100,
   mbBusyRetryMs = MB_BUSY_RETRY_MS,
+  log = () => {},
 }) {
   const cache = readJson(cacheFile, {});
   const failedUntil = new Map();
@@ -124,6 +125,7 @@ function createLookup({
           finish(id);
         } catch (e) {
           health.record("MusicBrainz", e);
+          log(`[lookup] MusicBrainz: ${e.message}`);
           fail(id);
         }
         if (mbQueue.length) await sleep(mbIntervalMs);
@@ -140,6 +142,7 @@ function createLookup({
       health.record("Wikidata");
     } catch (e) {
       health.record("Wikidata", e);
+      log(`[lookup] Wikidata: ${e.message}`);
       ids.forEach(fail);
       return;
     }

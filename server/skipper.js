@@ -1,6 +1,6 @@
 const { evaluateTrack } = require("../ruFilter.js");
 
-const PLAYING_MS = 1000;
+const PLAYING_MS = 3000;
 const AFTER_SKIP_MS = 500;
 // Spotify can keep reporting the skipped track for a moment after the skip.
 const SETTLE_MS = 300;
@@ -9,11 +9,11 @@ const END_MARGIN_MS = 300;
 const MIN_POLL_MS = 500;
 // The desktop extension skips about 1 s into a track; give it the first try.
 const DESKTOP_GRACE_MS = 1500;
-const DEVICES_EVERY_MS = 20000;
-const PAUSED_MS = 2000;
-const PAUSED_LONG_MS = 5000;
+const DEVICES_EVERY_MS = 60000;
+const PAUSED_MS = 5000;
+const PAUSED_LONG_MS = 30000;
 const PAUSED_FAST_FOR_MS = 600000;
-const IDLE_MS = 5000;
+const IDLE_MS = 30000;
 const MAX_SKIPS = 15;
 const PREFETCH = 20;
 
@@ -153,12 +153,22 @@ function createSkipper({
       );
       return false;
     }
-    streak++;
     if (!dryRun) {
-      await spotify.next();
+      try {
+        await spotify.next();
+      } catch (e) {
+        if (e.status !== 403) throw e;
+        log(`[skipper] Spotify refused to skip ${track.title}`);
+        notify.alert(
+          "refused",
+          `Spotify refused to skip ${track.title} — ${track.artists.map((a) => a.name).join(", ")}. The device playing it may not allow skipping.`,
+        );
+        return false;
+      }
       skippedUri = track.uri;
       skippedAt = now();
     }
+    streak++;
     if (typeof progressMs === "number")
       log(
         `[skipper] ${dryRun ? "would skip" : "skipped"} ${(progressMs / 1000).toFixed(1)} s in`,
@@ -172,7 +182,6 @@ function createSkipper({
 
   return {
     async tick() {
-      refreshDevices();
       const polledAt = now();
       const cur = await spotify.current();
       const state = !cur
@@ -192,6 +201,7 @@ function createSkipper({
         return now() - stateSince < PAUSED_FAST_FOR_MS
           ? PAUSED_MS
           : PAUSED_LONG_MS;
+      refreshDevices();
       if (!cur.item) return PLAYING_MS;
       if (cur.item.uri === skippedUri && now() - skippedAt < SETTLE_FOR_MS)
         return SETTLE_MS;
