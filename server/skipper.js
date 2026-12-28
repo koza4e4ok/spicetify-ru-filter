@@ -35,6 +35,7 @@ function createSkipper({
   lookup,
   lists,
   notify,
+  home = null,
   dryRun = false,
   deadlineMs = 4500,
   now = Date.now,
@@ -99,6 +100,59 @@ function createSkipper({
     } catch {}
   }
 
+  async function activeDevice() {
+    try {
+      return (await spotify.devices?.())?.find((d) => d.is_active) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function skipThroughHome(track) {
+    if (!home) return false;
+    try {
+      return await home.skipSong({
+        title: track.title,
+        artist: track.artists[0]?.name || "",
+      });
+    } catch (e) {
+      log(`[skipper] skipping through the Sonos failed: ${e.message}`);
+      return false;
+    }
+  }
+
+  // Returns true when the song was skipped another way.
+  async function handleRefusedSkip(track, error) {
+    // The Sonos first: the song is audible until it's skipped.
+    const skipped = await skipThroughHome(track);
+    const device = await activeDevice();
+    const where = device
+      ? ` on ${device.name}${device.is_restricted ? " (restricted)" : ""}`
+      : "";
+    log(
+      `[skipper] Spotify refused to skip ${track.title}${where}: ${error.reason || "no reason given"}${skipped ? "; skipped on the Sonos instead" : ""}`,
+    );
+    if (!skipped)
+      notify.alert(
+        "refused",
+        `Couldn't skip ${track.title} — ${track.artists.map((a) => a.name).join(", ")}${where}. Spotify's reason: ${error.reason || "none given"}.`,
+      );
+    return skipped;
+  }
+
+  async function pausePlayback() {
+    try {
+      await spotify.pause();
+      return true;
+    } catch (e) {
+      if (e.status !== 403) throw e;
+      log(
+        `[skipper] Spotify refused to pause: ${e.reason || "no reason given"}`,
+      );
+      return false;
+    }
+  }
+
   function nextDelay(cur, polledAt) {
     const duration = cur.item?.duration_ms;
     if (typeof cur.progressMs !== "number" || !duration) return PLAYING_MS;
@@ -145,12 +199,14 @@ function createSkipper({
 
     if (streak >= MAX_SKIPS) {
       streak = 0;
-      if (!dryRun) await spotify.pause();
+      const stopped = dryRun || (await pausePlayback());
       notify.alert(
         "loop",
         dryRun
           ? "Too many Russian tracks in a row. Outside dry run I would pause playback."
-          : "Too many Russian tracks in a row, so I paused playback.",
+          : stopped
+            ? "Too many Russian tracks in a row, so I paused playback."
+            : "Too many Russian tracks in a row. Spotify wouldn't let me pause, so I let this one play.",
       );
       return false;
     }
@@ -159,12 +215,7 @@ function createSkipper({
         await spotify.next();
       } catch (e) {
         if (e.status !== 403) throw e;
-        log(`[skipper] Spotify refused to skip ${track.title}`);
-        notify.alert(
-          "refused",
-          `Spotify refused to skip ${track.title} — ${track.artists.map((a) => a.name).join(", ")}. The device playing it may not allow skipping.`,
-        );
-        return false;
+        if (!(await handleRefusedSkip(track, e))) return false;
       }
       skippedUri = track.uri;
       skippedAt = now();

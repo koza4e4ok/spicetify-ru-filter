@@ -17,6 +17,7 @@ LoadCredential=spotify-refresh-token:/etc/ru-skipper/spotify-refresh-token
 LoadCredential=telegram-bot-token:/etc/ru-skipper/telegram-bot-token
 LoadCredential=telegram-chat-id:/etc/ru-skipper/telegram-chat-id
 LoadCredential=sync-token:/etc/ru-skipper/sync-token
+LoadCredential=home-token:/etc/ru-skipper/home-token
 Restart=always
 RestartSec=10
 MemoryMax=96M

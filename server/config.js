@@ -14,12 +14,18 @@ function loadConfig(env = process.env) {
     if (!value) throw new Error(`Secret ${name} is empty`);
     return value;
   };
+  const optionalSecret = (name) => {
+    const file = path.join(dir, name);
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "";
+  };
   return {
     clientId: secret("spotify-client-id"),
     initialRefreshToken: secret("spotify-refresh-token"),
     botToken: secret("telegram-bot-token"),
     chatId: secret("telegram-chat-id"),
     syncToken: secret("sync-token"),
+    homeToken: optionalSecret("home-token"),
+    homeUrl: env.HOME_MCP_URL || "",
     stateDir: env.STATE_DIRECTORY || path.join(__dirname, "..", "state"),
     syncPort: Number(env.SYNC_PORT || 8787),
     dryRun: env.DRY_RUN === "1",

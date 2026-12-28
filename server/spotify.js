@@ -2,9 +2,10 @@ const API = "https://api.spotify.com/v1";
 const TIMEOUT_MS = 10000;
 
 class SpotifyError extends Error {
-  constructor(status, message, retryAfterMs = 0) {
+  constructor(status, message, retryAfterMs = 0, reason = "") {
     super(message);
     this.status = status;
+    this.reason = reason;
     this.retryAfterMs = retryAfterMs;
   }
 }
@@ -86,10 +87,12 @@ function createSpotify({
     }
     if (res.status === 204) return null;
     if (!res.ok) {
-      await res.body?.cancel();
+      const { error } = (await res.json().catch(() => null)) || {};
       throw new SpotifyError(
         res.status,
         `Spotify ${method} ${path.split("?")[0]} ${res.status}`,
+        0,
+        [error?.message, error?.reason].filter(Boolean).join(", "),
       );
     }
     if (!(res.headers.get("content-type") || "").includes("json")) {

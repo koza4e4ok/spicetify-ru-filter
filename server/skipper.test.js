@@ -19,6 +19,7 @@ function setup({
   now,
   log,
   devices,
+  home,
 }) {
   const calls = { next: 0, pause: 0, skipped: [], alerts: [], sleeps: [] };
   let n = 0;
@@ -26,7 +27,7 @@ function setup({
     current: async () => currents[Math.min(n++, currents.length - 1)],
     queue: async () => [],
     next: async () => (calls.nextImpl ? calls.nextImpl() : calls.next++),
-    pause: async () => calls.pause++,
+    pause: async () => (calls.pauseImpl ? calls.pauseImpl() : calls.pause++),
     ...(devices
       ? {
           devices: async () => {
@@ -49,6 +50,7 @@ function setup({
     lookup,
     lists,
     notify,
+    home,
     dryRun,
     deadlineMs: 20,
     now,
@@ -379,6 +381,76 @@ test("a skip Spotify refuses is reported once and not retried", async () => {
   );
   assert.match(calls.alerts[0].text, /Song — Star/);
   assert.deepEqual(calls.skipped, []);
+});
+
+function refusedSkip(home, extra = {}) {
+  const ru = item("rh", "Song", [["ru1", "Star"]], { duration_ms: 200000 });
+  const lines = [];
+  const s = setup({
+    countries: { ru1: ["RU"] },
+    currents: [{ playing: true, item: ru, progressMs: 1000 }],
+    devices: [{ name: "TV Room", is_active: true, is_restricted: true }],
+    home,
+    log: (l) => lines.push(l),
+    ...extra,
+  });
+  s.calls.nextImpl = () => {
+    throw Object.assign(new Error("403"), {
+      status: 403,
+      reason: "Restriction violated",
+    });
+  };
+  return { ...s, lines };
+}
+
+test("a skip Spotify refuses goes through the Sonos", async () => {
+  const songs = [];
+  const { skipper, calls, lines } = refusedSkip({
+    skipSong: async (song) => songs.push(song) > 0,
+  });
+  assert.equal(await skipper.tick(), 500);
+  assert.deepEqual(songs, [{ title: "Song", artist: "Star" }]);
+  assert.equal(calls.skipped.length, 1);
+  assert.deepEqual(calls.alerts, []);
+  assert.ok(
+    lines.some((l) =>
+      /TV Room \(restricted\): Restriction violated; skipped/.test(l),
+    ),
+    lines.join("\n"),
+  );
+});
+
+test("a refused skip is reported when the Sonos isn't playing the song", async () => {
+  const { skipper, calls } = refusedSkip({ skipSong: async () => false });
+  await skipper.tick();
+  assert.deepEqual(calls.skipped, []);
+  assert.match(calls.alerts[0].text, /TV Room.*Restriction violated/);
+});
+
+test("a refused skip is reported when home-mcp is unreachable", async () => {
+  const { skipper, calls } = refusedSkip({
+    skipSong: async () => {
+      throw new Error("fetch failed");
+    },
+  });
+  await skipper.tick();
+  assert.deepEqual(
+    calls.alerts.map((a) => a.kind),
+    ["refused"],
+  );
+});
+
+test("the loop guard says so when Spotify refuses to pause", async () => {
+  const currents = [];
+  for (let i = 0; i < 16; i++)
+    currents.push(playing(item(`p${i}`, "Song", [["ru1", "Star"]])));
+  const { skipper, calls } = setup({ countries: { ru1: ["RU"] }, currents });
+  calls.pauseImpl = () => {
+    throw Object.assign(new Error("403"), { status: 403 });
+  };
+  for (let i = 0; i < 16; i++) await skipper.tick();
+  assert.equal(calls.next, 15);
+  assert.match(calls.alerts[0].text, /wouldn't let me pause/);
 });
 
 test("the device list is only checked while something plays", async () => {

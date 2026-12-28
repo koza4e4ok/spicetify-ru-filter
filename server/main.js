@@ -5,6 +5,7 @@ const { createHealth } = require("./health.js");
 const { createListStore } = require("./lists.js");
 const { createLookup } = require("./lookup.js");
 const { createSpotify, AuthRevokedError } = require("./spotify.js");
+const { createHome } = require("./home.js");
 const { createSkipper } = require("./skipper.js");
 const { createTelegram } = require("./telegram.js");
 const { createBot } = require("./bot.js");
@@ -154,8 +155,13 @@ async function main() {
     chatId: config.chatId,
   });
   let bot = null;
+  const home =
+    config.homeUrl && config.homeToken
+      ? createHome({ fetch, url: config.homeUrl, token: config.homeToken })
+      : null;
   const skipper = createSkipper({
     spotify,
+    home,
     lookup,
     lists,
     dryRun: config.dryRun,

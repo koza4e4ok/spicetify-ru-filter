@@ -27,6 +27,13 @@ test("Telegram polling is on unless TELEGRAM_POLL=0", () => {
   );
 });
 
+test("the home-mcp token is optional", () => {
+  const dir = secrets();
+  assert.equal(loadConfig({ RU_SKIPPER_SECRETS: dir }).homeToken, "");
+  fs.writeFileSync(path.join(dir, "home-token"), "h\n");
+  assert.equal(loadConfig({ RU_SKIPPER_SECRETS: dir }).homeToken, "h");
+});
+
 test("an empty secret is refused", () => {
   const dir = secrets();
   fs.writeFileSync(path.join(dir, "sync-token"), "\n");

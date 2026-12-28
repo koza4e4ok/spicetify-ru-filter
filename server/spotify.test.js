@@ -124,6 +124,27 @@ test("429 throws SpotifyError with Retry-After in ms", async () => {
   );
 });
 
+test("a refused command carries Spotify's reason", async () => {
+  const { spotify } = make([
+    TOKEN,
+    [
+      "/me/player/next",
+      () =>
+        json(403, {
+          error: {
+            status: 403,
+            message: "Player command failed: Restriction violated",
+            reason: "UNKNOWN",
+          },
+        }),
+    ],
+  ]);
+  await assert.rejects(spotify.next(), {
+    status: 403,
+    reason: "Player command failed: Restriction violated, UNKNOWN",
+  });
+});
+
 test("invalid_grant throws AuthRevokedError", async () => {
   const { spotify } = make([
     ["accounts.spotify.com", () => json(400, { error: "invalid_grant" })],

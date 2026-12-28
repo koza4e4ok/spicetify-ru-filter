@@ -20,6 +20,8 @@ else
 fi
 install -d -m 700 /etc/ru-skipper
 [ -f /etc/ru-skipper/env ] || echo "DRY_RUN=1" > /etc/ru-skipper/env
+# Optional, but LoadCredential= fails on a missing file.
+[ -f /etc/ru-skipper/home-token ] || install -m 600 /dev/null /etc/ru-skipper/home-token
 sed "s|/usr/bin/node|$node_bin|" "$DIR/deploy/ru-skipper.service" > /etc/systemd/system/ru-skipper.service
 systemctl daemon-reload
 
